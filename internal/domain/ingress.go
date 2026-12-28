@@ -65,13 +65,14 @@ func (i IngressIntent) Resolve() (IngressIntent, error) {
 	return i, err
 }
 
-// Protocol is what a listener or a service speaks. Only these two are used.
+// Protocol is what a listener, a service or a port of a component speaks.
 type Protocol string
 
-// The protocols of a front port.
+// The protocols. A front port and a listener never have ProtocolTCP.
 const (
 	ProtocolHTTP  Protocol = "http"
 	ProtocolHTTPS Protocol = "https"
+	ProtocolTCP   Protocol = "tcp"
 )
 
 // BindScope is the kind of interface a listener is on. Any other value than

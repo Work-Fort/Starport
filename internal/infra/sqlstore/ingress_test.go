@@ -37,7 +37,7 @@ func TestEndpointWritesAndGenerations(t *testing.T) {
 		_, err = s.BeginEndpointWrite(ctx, write, &candidate)
 		must(t, err)
 
-		_, err = s.SetDesired(ctx, i.ID, 1, domain.DesiredRunning)
+		_, err = s.Submit(ctx, change(domain.OperationStop, i.ID, 1, "stop"))
 		must(t, err)
 		_, err = s.BeginEndpointWrite(ctx, write, nil)
 		want(t, err, domain.ErrStale)

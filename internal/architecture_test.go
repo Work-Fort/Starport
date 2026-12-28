@@ -41,10 +41,11 @@ func broken(dir, imp string, test bool) string {
 		}
 		return "is for tests of adapters and commands"
 	}
+	parses := imp == "net/netip" || imp == "net/url" // they parse text and reach nothing
 	switch {
 	case dir == "internal/domain", dir == "internal/app": // both flat: what is below them has no rule
 		if thirdParty || slices.ContainsFunc([]string{"C", "database/sql", "net", "os", "syscall"},
-			func(infrastructure string) bool { return within(imp, infrastructure) }) && imp != "net/netip" { // addresses as values: it opens nothing
+			func(infrastructure string) bool { return !parses && within(imp, infrastructure) }) {
 			return "belongs behind a port"
 		}
 		if dir == "internal/domain" {

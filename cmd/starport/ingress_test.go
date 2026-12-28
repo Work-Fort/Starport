@@ -372,11 +372,11 @@ func newIngress(t *testing.T, db string, v vectors, prepare func(*ingressService
 	t.Cleanup(s.server.Close)
 	s.open()
 	t.Cleanup(func() { must(t, s.store.Close()) })
-	i, _, err := s.store.CreateInstallation(t.Context(), domain.NewInstallation{ProjectID: v.Slot.ProjectID, Name: "wiki", Desired: domain.DesiredRunning, IdempotencyKey: "k"})
-	must(t, err)
-	s.id = i.ID
+	s.id = s.installation(v.Slot.ProjectID, "10.90.1.0/24")
 	p.setGen = func(generation int64) {
-		_, err := s.store.SetDesired(t.Context(), s.id, generation-1, domain.DesiredRunning)
+		// Ingress only looks at the generation. A stop doesn't wait for the deploy.
+		_, err := s.store.Submit(t.Context(), domain.Change{Kind: domain.OperationStop, Caller: "user:ann", ProjectID: v.Slot.ProjectID,
+			Installation: s.id, Expected: generation - 1, Key: strconv.FormatInt(generation, 10)})
 		must(t, err)
 	}
 	p.setGen(2)
@@ -390,6 +390,18 @@ func newIngress(t *testing.T, db string, v vectors, prepare func(*ingressService
 	}
 	must(t, s.store.ApproveIngressSlot(t.Context(), s.slot))
 	return s
+}
+
+// installation makes one, at generation 1.
+func (s *ingressService) installation(project, network string) domain.InstallationID {
+	s.Helper()
+	must(s.T, s.store.ApplyOperator(s.Context(), domain.Operator{Enrollments: []domain.Enrollment{{ID: "enr_" + project, ProjectID: project, Slug: "wiki",
+		PinPrefix: project + ".", PinCredential: "pin-" + project, PullCredential: "pull", NetworkCIDR: network}}}))
+	o, err := s.store.Submit(s.Context(), domain.Change{Kind: domain.OperationDeploy, Caller: "user:ann", ProjectID: project, Slug: "wiki",
+		DisplayName: "Wiki", EnrollmentID: "enr_" + project, Key: "k", Release: &domain.Release{Components: []domain.Component{{Name: "web",
+			Role: domain.RoleWorker, Image: domain.ImageRef{Repository: "web", Digest: digest("a")}, Cores: 1, MemoryMiB: 64}}}})
+	must(s.T, err)
+	return o.InstallationID
 }
 
 func slotOf(v vectors, id domain.InstallationID) domain.IngressSlot {
@@ -735,17 +747,16 @@ func TestIngressChecksTheNode(t *testing.T) {
 func TestIngressRouteSubstitution(t *testing.T) {
 	eachIngress(t, nil, func(s *ingressService) {
 		ctx := s.Context()
-		other, _, err := s.store.CreateInstallation(ctx, domain.NewInstallation{ProjectID: "prj_2", Name: "wiki", Desired: domain.DesiredRunning, IdempotencyKey: "k"})
-		must(s.T, err)
+		other := s.installation("prj_2", "10.90.2.0/24")
 		refuse := func(err, cause error) {
 			s.Helper()
 			if !errors.Is(err, cause) {
 				s.Errorf("got %v, want %v", err, cause)
 			}
 		}
-		_, err = s.Publish(ctx, other.ID, 1, s.target("spr_3"))
+		_, err := s.Publish(ctx, other, 1, s.target("spr_3"))
 		refuse(err, domain.ErrPermissionDenied)
-		_, err = s.Recheck(ctx, other.ID, 1, "main")
+		_, err = s.Recheck(ctx, other, 1, "main")
 		refuse(err, domain.ErrPermissionDenied)
 		for _, name := range []string{"ep_1", "rt_1", "other"} {
 			t := s.target("spr_3")
@@ -755,7 +766,7 @@ func TestIngressRouteSubstitution(t *testing.T) {
 		}
 
 		stolen := s.slot
-		stolen.InstallationID = other.ID
+		stolen.InstallationID = other
 		refuse(s.store.ApproveIngressSlot(ctx, stolen), domain.ErrInvalid) // of another project
 		stolen.ProjectID = "prj_2"
 		refuse(s.store.ApproveIngressSlot(ctx, stolen), domain.ErrConflict)
@@ -766,7 +777,7 @@ func TestIngressRouteSubstitution(t *testing.T) {
 		refuse(s.store.ApproveIngressSlot(ctx, moved), domain.ErrConflict) // ep_1 may still serve
 		stolen.EndpointID = "ep_2"
 		must(s.T, s.store.ApproveIngressSlot(ctx, stolen))
-		_, err = s.Recheck(ctx, other.ID, 1, "main")
+		_, err = s.Recheck(ctx, other, 1, "main")
 		refuse(err, domain.ErrNotFound)
 
 		if len(s.calls) != 0 {

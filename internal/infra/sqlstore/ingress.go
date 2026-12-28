@@ -179,7 +179,7 @@ func (q querier) putTarget(ctx context.Context, id domain.InstallationID, slot s
 		id, slot, t.Address.Protocol, t.Address.Host, t.Address.Port, t.RevisionID, t.Node, t.WorkloadID, t.Endpoint, string(intent))
 }
 
-// BeginEndpointWrite implements domain.IngressStore. SetDesired takes the same
+// BeginEndpointWrite implements domain.IngressStore. Submit takes the same
 // write lock: a generation either finds the write, or prevents it.
 func (s *Store) BeginEndpointWrite(ctx context.Context, w domain.EndpointWrite, target *domain.IngressTarget) (string, error) {
 	id := newID("epw")

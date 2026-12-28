@@ -14,6 +14,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 
 	"github.com/Work-Fort/Starport/internal/app"
+	"github.com/Work-Fort/Starport/internal/domain"
 )
 
 const (
@@ -26,6 +27,10 @@ const (
 type API struct {
 	Health  *app.Health
 	Version string
+	// Service and Tokens serve the API for installations. Without Tokens nobody
+	// can sign in, and it is unavailable.
+	Service *app.Service
+	Tokens  domain.TokenVerifier
 }
 
 // Server returns the server, to listen on addr.
@@ -33,6 +38,7 @@ func (a *API) Server(addr string) *http.Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/health", a.health)
 	mux.HandleFunc("GET /ui/health", a.manifest)
+	a.installations(mux)
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { writeError(w, http.StatusNotFound, "not found") })
 	return &http.Server{
 		Addr:              addr,

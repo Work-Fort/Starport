@@ -16,6 +16,8 @@ import (
 
 	"github.com/spf13/pflag"
 	"github.com/spf13/viper"
+
+	"github.com/Work-Fort/Starport/internal/domain"
 )
 
 const (
@@ -29,6 +31,17 @@ type Config struct {
 	Addr     string
 	DB       string
 	LogLevel slog.Level
+	// SecretsDir has the credentials of Starport and the secrets of apps.
+	SecretsDir string
+	OIDC       OIDC
+}
+
+// OIDC is the issuer of the callers' tokens. Without one the API refuses all.
+type OIDC struct {
+	Issuer     string
+	JWKSURL    string
+	Audiences  []string
+	CACertFile string
 }
 
 // AddFlags declares every setting on flags. Each is also read from the
@@ -39,6 +52,11 @@ func AddFlags(flags *pflag.FlagSet) {
 	flags.Int("port", defaultPort, "port to listen on")
 	flags.String("db", "", "SQLite database file, or postgres:// URL (default <XDG_STATE_HOME>/starport/starport.db)")
 	flags.String("log-level", "info", "debug, info, warn or error")
+	flags.String("secrets-dir", "", "directory with credentials/<name> and secrets/<ref_id>/<version>")
+	flags.String("oidc-issuer", "", "issuer of the tokens that callers sign in with")
+	flags.StringSlice("oidc-audience", nil, "accepted audience of the tokens; repeat for more")
+	flags.String("oidc-jwks-url", "", "URL of the issuer's keys (default: found by OIDC discovery)")
+	flags.String("oidc-ca-cert", "", "file with more certificate authorities for the issuer")
 }
 
 // Load reads the settings from flags, the environment and the config file, in
@@ -75,6 +93,18 @@ func Load(flags *pflag.FlagSet) (*Config, error) {
 	if err := cfg.LogLevel.UnmarshalText([]byte(v.GetString("log-level"))); err != nil {
 		return nil, fmt.Errorf("log-level: %w", err)
 	}
+	cfg.SecretsDir = v.GetString("secrets-dir")
+	cfg.OIDC = OIDC{Issuer: v.GetString("oidc-issuer"), JWKSURL: v.GetString("oidc-jwks-url"), CACertFile: v.GetString("oidc-ca-cert")}
+	for _, item := range v.GetStringSlice("oidc-audience") { // the environment separates them with commas
+		for a := range strings.SplitSeq(item, ",") {
+			if a = strings.TrimSpace(a); a != "" {
+				cfg.OIDC.Audiences = append(cfg.OIDC.Audiences, a)
+			}
+		}
+	}
+	if err := cfg.OIDC.check(); err != nil {
+		return nil, err
+	}
 	if cfg.DB == "" {
 		dir, err := xdgDir("XDG_STATE_HOME", ".local/state")
 		if err != nil {
@@ -83,6 +113,28 @@ func Load(flags *pflag.FlagSet) (*Config, error) {
 		cfg.DB = filepath.Join(dir, "starport.db")
 	}
 	return cfg, nil
+}
+
+func (o OIDC) check() error {
+	if o.Issuer == "" {
+		if o.JWKSURL != "" || len(o.Audiences) > 0 || o.CACertFile != "" {
+			return errors.New("the oidc settings need oidc-issuer")
+		}
+		return nil
+	}
+	// Without an audience, tokens for any other service would do.
+	if len(o.Audiences) == 0 {
+		return errors.New("oidc-issuer needs oidc-audience")
+	}
+	if err := domain.CheckURL(o.Issuer); err != nil {
+		return fmt.Errorf("oidc-issuer: %w", err)
+	}
+	if o.JWKSURL != "" {
+		if err := domain.CheckURL(o.JWKSURL); err != nil {
+			return fmt.Errorf("oidc-jwks-url: %w", err)
+		}
+	}
+	return nil
 }
 
 func xdgDir(env, fallback string) (string, error) {

@@ -9,15 +9,24 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/Work-Fort/Starport/internal/app"
 	"github.com/Work-Fort/Starport/internal/config"
+	"github.com/Work-Fort/Starport/internal/domain"
+	"github.com/Work-Fort/Starport/internal/infra/factory"
 	"github.com/Work-Fort/Starport/internal/infra/httpapi"
+	"github.com/Work-Fort/Starport/internal/infra/nexus"
+	"github.com/Work-Fort/Starport/internal/infra/oidc"
+	"github.com/Work-Fort/Starport/internal/infra/secretfiles"
 	"github.com/Work-Fort/Starport/internal/infra/sqlstore"
 )
 
-const shutdownTimeout = 10 * time.Second
+const (
+	shutdownTimeout = 10 * time.Second
+	reconcileEvery  = 5 * time.Second
+)
 
 // runDaemon serves until ctx ends or the listener fails. The database closes
 // after the last request.
@@ -30,8 +39,25 @@ func runDaemon(ctx context.Context, cfg *config.Config) (err error) {
 	}
 	defer func() { err = errors.Join(err, store.Close()) }()
 
-	// The reconciler isn't started: there is no adapter for domain.Runtime yet.
-	api := &httpapi.API{Health: app.NewHealth(store), Version: Version}
+	api := &httpapi.API{Health: app.NewHealth(store), Version: Version, Service: app.NewService(store, store, store)}
+	// The background work ends before the database closes.
+	ctx, stop := context.WithCancel(ctx)
+	var background sync.WaitGroup
+	defer background.Wait()
+	defer stop()
+	if cfg.OIDC.Issuer != "" {
+		tokens, err := oidc.New(oidc.Config{Issuer: cfg.OIDC.Issuer, JWKSURL: cfg.OIDC.JWKSURL, Audiences: cfg.OIDC.Audiences,
+			CACertFile: cfg.OIDC.CACertFile, CheckURL: domain.CheckURL})
+		if err != nil {
+			return err
+		}
+		api.Tokens = tokens
+		background.Go(func() { tokens.Run(ctx) })
+	}
+	secrets := secretfiles.New(cfg.SecretsDir)
+	deployer := app.NewDeployer(store, factory.New(store, secrets), nexus.New(store, secrets), secrets, time.Now)
+	background.Go(func() { app.NewReconciler(store, store, deployer).Run(ctx, reconcileEvery) })
+
 	server := api.Server(cfg.Addr)
 	listener, err := net.Listen("tcp", server.Addr)
 	if err != nil {
