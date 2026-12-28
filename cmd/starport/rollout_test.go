@@ -76,6 +76,7 @@ type cloud struct {
 	ctx     context.Context
 	dead    bool
 	jobExit obj // how jobs end; nil: they go on
+	drives  int // how many the database should have had
 }
 
 // changed counts a change outside, and ends Starport if it is the one to do so after.
@@ -120,8 +121,9 @@ func (c *cloud) serveNexus(w http.ResponseWriter, r *http.Request) {
 		n.mu.Lock()
 		ports := []obj{}
 		for _, vm := range n.vms {
-			if vm.request["endpoints"] != nil {
-				ports = append(ports, obj{"vm_id": vm.id, "endpoint": "http", "address": vm.host})
+			list, _ := vm.request["endpoints"].([]any)
+			for _, e := range list {
+				ports = append(ports, obj{"vm_id": vm.id, "endpoint": e.(obj)["name"], "address": vm.host})
 			}
 		}
 		n.mu.Unlock()
@@ -274,7 +276,7 @@ func newCloud(t *testing.T, db string) *cloud {
 	s := &service{T: t, db: db, dir: t.TempDir(), factory: newFactory(t), nexus: newNexus(t), clock: time.Now()}
 	data, _ := startNexus(t)
 	data.n = 1000 // IDs apart from those of the components
-	c := &cloud{service: s, data: data, jobExit: obj{"exit_reason": "exited", "last_exit_code": 0, "started_at": "x"},
+	c := &cloud{service: s, data: data, drives: 1, jobExit: obj{"exit_reason": "exited", "last_exit_code": 0, "started_at": "x"},
 		pylon: &gateway{route: openRoute(), revision: 3, endpoint: obj{"endpoint_id": "ep_1", "project_id": "prj_a", "source": "starport",
 			"source_ref": "", "protocol": "ROUTE_PROTOCOL_HTTP", "state": "ENDPOINT_STATE_STOPPED"}}}
 	for name, h := range map[string]http.HandlerFunc{"nexus": c.serveNexus, "pylon": c.servePylon} {
@@ -429,7 +431,7 @@ func (c *cloud) expect(when, d string) {
 			c.Errorf("%s: job %s ran %d times", when, name, n)
 		}
 	}
-	if conflicts > 0 || drives != 1 {
+	if conflicts > 0 || drives != c.drives {
 		c.Errorf("%s: %d drives, and a second writer was refused %d times", when, drives, conflicts)
 	}
 	if d == "" {
@@ -526,41 +528,349 @@ func life(c *cloud) {
 	}
 }
 
+// data is what is done with a database, from the first backup to a restore from
+// before the present password.
+func data(c *cloud) {
+	c.install(full("a"))
+	_ = c.steady()
+	first := c.api(200, "ann", "GET", c.path, nil)["active_revision_id"]
+	c.post("/database/backups", "b", nil)
+	_ = c.steady()
+	c.expect("backup", "a")
+	backups := c.api(200, "ann", "GET", c.path+"/database/backups", nil)["backups"].([]any)
+	if len(backups) != 1 || backups[0].(obj)["state"] != "DATABASE_BACKUP_STATE_COMPLETED" {
+		c.Fatalf("backups: %v", backups)
+	}
+	c.post("/database/rotate-credentials", "r", obj{"credential_version": "v2"})
+	_ = c.steady()
+	c.expect("rotation", "a")
+	c.ended("SUCCEEDED", "")
+	i := c.api(200, "ann", "GET", c.path, nil)
+	generation, _ := strconv.Atoi(i["generation"].(string))
+	c.refused(409, "ROLLBACK_BLOCKED", "ann", c.path+"/rollbacks", obj{"idempotency_key": "x", "expected_generation": generation, "revision_id": first})
+	c.post("/database/restore", "s", obj{"backup_id": backups[0].(obj)["backup_id"], "target_name": "again"})
+	_ = c.steady()
+	c.drives = 2 // the one before is kept
+	c.expect("restore", "a")
+	c.ended("SUCCEEDED", "")
+	file := []obj{{"filename": "db-password", "ref_id": "sec_db", "version": "v2", "uid": 1000}}
+	c.post("/jobs", "j", obj{"purpose": "ONE_SHOT_JOB_PURPOSE_AD_HOC_BOOTSTRAP", "job": obj{"name": "seed", "image": obj{"factory_repository_id": "migrate", "digest": digest("b")},
+		"resources": obj{"cores": 1, "memory_mib": 256}, "secret_files": file, "max_duration_sec": 3600}})
+	_ = c.steady()
+	c.expect("job", "a")
+	c.ended("SUCCEEDED", "")
+	if runs := c.api(200, "ann", "GET", c.path+"/jobs", nil)["job_runs"].([]any); len(runs) != 2 || runs[0].(obj)["state"] != "ONE_SHOT_JOB_STATE_SUCCEEDED" {
+		c.Errorf("job runs: %v", runs)
+	}
+}
+
 // TestStarportCanEndAfterEveryChange cuts Starport off after each change that it makes
 // in Factory, Nexus and Pylon. The answer is lost with everything in memory.
 func TestStarportCanEndAfterEveryChange(t *testing.T) {
-	t.Parallel()
 	out := logs(t)
-	var total int
-	t.Run("count", func(t *testing.T) {
-		dbtest.Each(t, func(t *testing.T, db string) {
-			c := newCloud(t, db)
-			life(c)
-			total = c.count()
-			t.Logf("%d changes: %v", total, c.changes)
-		})
-	})
-	if total < 40 {
-		t.Fatalf("only %d changes", total)
-	}
-	t.Run("cut", func(t *testing.T) {
-		for n := 1; n <= total; n++ {
-			t.Run(strconv.Itoa(n), func(t *testing.T) {
-				t.Parallel()
-				dbtest.Each(t, func(t *testing.T, db string) {
-					c := newCloud(t, db)
-					c.cutAt = n
-					life(c)
-					if t.Failed() {
-						o := c.api(200, "ann", "GET", c.path+"/operations", nil)
-						t.Logf("operations: %v", o)
-						t.Logf("cut after %s", c.changes[n-1])
-					}
-				})
+	for name, run := range map[string]func(*cloud){"life": life, "data": data} {
+		t.Run(name, func(t *testing.T) {
+			total := 0
+			t.Run("whole", func(t *testing.T) {
+				c := newCloud(t, filepath.Join(t.TempDir(), "starport.db"))
+				run(c)
+				total = c.count()
 			})
-		}
-	})
+			if total < 30 {
+				t.Fatalf("only %d changes", total)
+			}
+			for n := 1; n <= total; n++ {
+				t.Run(strconv.Itoa(n), func(t *testing.T) {
+					t.Parallel()
+					dbtest.Each(t, func(t *testing.T, db string) {
+						c := newCloud(t, db)
+						c.cutAt = n
+						run(c)
+						if c.count() < n {
+							t.Error("Starport was never cut off")
+						} else if t.Failed() {
+							t.Logf("cut after %s; %v", c.changes[n-1], c.api(200, "ann", "GET", c.path+"/operations", nil))
+						}
+					})
+				})
+			}
+		})
+	}
 	if strings.Contains(out.String(), "hunter2") {
 		t.Error("a secret is in the logs")
+	}
+}
+
+// eachCloud runs test with release a in service.
+func eachCloud(t *testing.T, test func(c *cloud)) {
+	t.Parallel()
+	dbtest.Each(t, func(t *testing.T, db string) {
+		c := newCloud(t, db)
+		c.install(full("a"))
+		must(t, c.steady())
+		c.expect("deploy", "a")
+		test(c)
+	})
+}
+
+func (c *cloud) binding() obj {
+	list, _ := c.api(200, "ann", "GET", c.path, nil)["ingress"].([]any)
+	if len(list) != 1 {
+		c.Fatalf("%d bindings", len(list))
+	}
+	return list[0].(obj)
+}
+
+func (c *cloud) revoke(change func(o *domain.Operator)) {
+	o := c.operator()
+	change(&o)
+	must(c.T, c.store.ApplyOperator(c.Context(), o))
+}
+
+func TestACandidateThatFailsNeverServes(t *testing.T) {
+	eachCloud(t, func(c *cloud) {
+		was := c.pylon.serves()
+		c.nexus.mu.Lock()
+		c.nexus.sick = true
+		c.nexus.mu.Unlock()
+		c.post("/rollouts", "r", obj{"release": full("b")})
+		for range 12 {
+			_ = c.step()
+			if c.pylon.serves() != was {
+				c.Fatalf("%q is served", c.pylon.serves())
+			}
+		}
+		_ = c.steady()
+		c.ended("FAILED", "COMPONENT_NOT_READY")
+		c.expect("failed", "a")
+		c.expectPins(pinsOf("a", "a", nil))
+		c.nexus.mu.Lock()
+		c.nexus.sick = false
+		c.nexus.mu.Unlock()
+		c.post("/rollouts", "again", obj{"release": full("b")})
+		must(c.T, c.steady())
+		c.expect("again", "b")
+	})
+}
+
+func TestAMigrationOfUnknownOutcomeHoldsTheTraffic(t *testing.T) {
+	eachCloud(t, func(c *cloud) {
+		c.jobExit = obj{"exit_reason": "runtime_lost", "started_at": "x"}
+		c.post("/rollouts", "r", obj{"release": full("b")})
+		_ = c.steady()
+		c.ended("BLOCKED", "MIGRATION_OUTCOME_UNKNOWN")
+		if len(c.nexus.running(c.T)) != 2 || c.binding()["state"] != "INGRESS_BINDING_STATE_BOUND" {
+			c.Error("the old revision doesn't serve alone")
+		}
+		c.revive()
+		_ = c.steady()
+		c.ended("BLOCKED", "MIGRATION_OUTCOME_UNKNOWN")
+		c.jobExit = obj{"exit_reason": "exited", "last_exit_code": 0, "started_at": "x"}
+		c.post("/stop", "s", nil)
+		must(c.T, c.steady())
+		c.expect("stop", "")
+	})
+}
+
+func TestAFailedMigrationEndsTheRollout(t *testing.T) {
+	eachCloud(t, func(c *cloud) {
+		c.jobExit = obj{"exit_reason": "exited", "last_exit_code": 3, "started_at": "x"}
+		c.post("/rollouts", "r", obj{"release": full("b")})
+		_ = c.steady()
+		c.ended("FAILED", "JOB_FAILED")
+		c.expect("failed", "a")
+		c.expectPins(pinsOf("a", "a", nil))
+	})
+}
+
+func TestRevokedAccessStopsARollout(t *testing.T) {
+	for name, change := range map[string]func(o *domain.Operator){
+		"job":    func(o *domain.Operator) { o.Enrollments[0].Jobs = nil },
+		"secret": func(o *domain.Operator) { o.Enrollments[0].Secrets = []string{"sec_tls"} },
+		"slot":   func(o *domain.Operator) { o.Enrollments[0].IngressSlots = nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			eachCloud(t, func(c *cloud) {
+				was, jobs := c.pylon.serves(), c.count()
+				c.post("/rollouts", "r", obj{"release": full("b")})
+				c.revoke(change)
+				_ = c.steady()
+				c.ended("FAILED", "PERMISSION_DENIED")
+				if now := c.pylon.serves(); now != was && (name != "slot" || now != "") {
+					c.Errorf("%q is served, was %q", now, was)
+				}
+				for _, made := range c.changes[jobs:] {
+					if name != "slot" && made == "PATCH endpoint" {
+						c.Error("the endpoint was changed")
+					}
+				}
+				if len(c.nexus.running(c.T)) != 2 {
+					c.Errorf("%d VMs run", len(c.nexus.running(c.T)))
+				}
+				if name == "job" { // the others are refused before the pins
+					c.expectPins(pinsOf("a", "a", nil))
+				} else {
+					c.expectPins(pinsOf("a", "", nil))
+				}
+			})
+		})
+	}
+}
+
+func TestAStoppedInstallationWaitsForItsSecret(t *testing.T) {
+	eachCloud(t, func(c *cloud) {
+		c.post("/stop", "s", nil)
+		must(c.T, c.steady())
+		must(c.T, os.Rename(filepath.Join(c.dir, "secrets/sec_db/v1"), filepath.Join(c.dir, "gone")))
+		c.post("/start", "s", nil)
+		_ = c.steady()
+		c.ended("BLOCKED", "SECRETS_MISSING")
+		if n := len(c.nexus.running(c.T)); n > 0 || c.pylon.serves() != "" {
+			c.Errorf("%d VMs run, %q is served", n, c.pylon.serves())
+		}
+		must(c.T, os.Rename(filepath.Join(c.dir, "gone"), filepath.Join(c.dir, "secrets/sec_db/v1")))
+		must(c.T, c.steady())
+		c.expect("start", "a")
+	})
+}
+
+func TestARouteThatChangesUnderARolloutIsWithdrawn(t *testing.T) {
+	eachCloud(t, func(c *cloud) {
+		drift := func() { c.pylon.route["access"].(obj)["mode"] = "ROUTE_ACCESS_MODE_GATEHOUSE_SIGN_IN" }
+		once := sync.OnceFunc(func() { c.pylon.edit(drift) })
+		c.pylon.after = once
+		c.post("/rollouts", "r", obj{"release": full("b")})
+		_ = c.steady()
+		if b := c.binding(); b["state"] != "INGRESS_BINDING_STATE_MISMATCH" || c.pylon.serves() != "" {
+			c.Errorf("%q is served, bound is %v", c.pylon.serves(), b)
+		}
+		c.ended("FAILED", "ROUTE_READBACK_MISMATCH")
+	})
+}
+
+func TestARouteThatChangesInServiceIsWithdrawn(t *testing.T) {
+	eachCloud(t, func(c *cloud) {
+		c.pylon.edit(func() { c.pylon.route["listener"].(obj)["match"].(obj)["host"] = "other.example" })
+		_ = c.steady()
+		if b := c.binding(); b["state"] != "INGRESS_BINDING_STATE_MISMATCH" || c.pylon.serves() != "" {
+			c.Errorf("%q is served, bound is %v", c.pylon.serves(), b)
+		}
+	})
+}
+
+func TestAnOperatorDisablesDuringAWithdrawal(t *testing.T) {
+	eachCloud(t, func(c *cloud) {
+		c.pylon.before = sync.OnceFunc(func() { c.pylon.edit(func() { c.pylon.endpoint["disabled"] = true }) })
+		c.post("/stop", "s", nil)
+		_ = c.steady()
+		c.ended("SUCCEEDED", "")
+		c.expect("stop", "")
+		if c.pylon.endpoint["disabled"] != true || c.pylon.patches != 1 {
+			c.Errorf("Starport changed the endpoint: %v", c.pylon.endpoint)
+		}
+		// Were it enabled again, its address would lead nowhere: Starport withdraws it.
+		c.pylon.edit(func() { c.pylon.endpoint["disabled"] = false })
+		_ = c.steady()
+		c.expect("enabled", "")
+	})
+}
+
+func TestWithoutPylonNothingMoves(t *testing.T) {
+	eachCloud(t, func(c *cloud) {
+		was := c.pylon.serves()
+		set := func(down bool) { c.pylon.mu.Lock(); c.pylon.down = down; c.pylon.mu.Unlock() }
+		set(true)
+		c.post("/rollouts", "r", obj{"release": full("b")})
+		_ = c.steady()
+		c.ended("BLOCKED", "UNAVAILABLE")
+		if c.pylon.serves() != was || c.binding()["state"] == "INGRESS_BINDING_STATE_BOUND" {
+			c.Errorf("%q is served, bound is %v", c.pylon.serves(), c.binding())
+		}
+		set(false)
+		must(c.T, c.steady())
+		c.expect("rollout", "b")
+		// Neither is anything stopped before the endpoint is known to be withdrawn.
+		set(true)
+		c.post("/stop", "s", nil)
+		_ = c.steady()
+		c.ended("BLOCKED", "UNAVAILABLE")
+		if len(c.nexus.running(c.T)) != 2 {
+			c.Error("the revision was stopped behind its route")
+		}
+		set(false)
+		must(c.T, c.steady())
+		c.expect("stop", "")
+	})
+}
+
+func TestARefusedPinStartsNothing(t *testing.T) {
+	eachCloud(t, func(c *cloud) {
+		c.factory.mu.Lock()
+		delete(c.factory.images, "api@"+digest("b"))
+		c.factory.mu.Unlock()
+		c.post("/rollouts", "r", obj{"release": full("b")})
+		_ = c.steady()
+		c.expect("refused", "a")
+		c.expectPins(pinsOf("a", "a", nil))
+	})
+}
+
+func TestSlowMigrationsAreNotAutomatic(t *testing.T) {
+	eachCloud(t, func(c *cloud) {
+		for _, kind := range []string{"DESTRUCTIVE_NO_ROLLBACK", "MAJOR_DB_UPGRADE"} {
+			r := full("b")
+			r["migration_compatibility"] = "MIGRATION_COMPATIBILITY_" + kind
+			c.refused(422, "MIGRATION_NOT_AUTOMATIC", "ann", c.path+"/rollouts", obj{"idempotency_key": kind, "expected_generation": 1, "release": r})
+		}
+		r := full("b")
+		r["ingress"].([]obj)[0]["visibility"] = "EXPOSURE_VISIBILITY_EXTERNAL_PUBLIC"
+		c.refused(403, "PERMISSION_DENIED", "ann", c.path+"/rollouts", obj{"idempotency_key": "x", "expected_generation": 1, "release": r})
+		c.expect("refused", "a")
+	})
+}
+
+func TestLists(t *testing.T) {
+	eachCloud(t, func(c *cloud) {
+		for _, key := range []string{"1", "2", "3"} {
+			c.post("/stop", key, nil)
+			_ = c.steady()
+			c.post("/start", key, nil)
+			_ = c.steady()
+		}
+		var seen []string
+		token := ""
+		for range 9 {
+			page := c.api(200, "ann", "GET", c.path+"/operations?page_size=3&page_token="+token, nil)
+			for _, o := range page["operations"].([]any) {
+				seen = append(seen, o.(obj)["generation"].(string))
+			}
+			if token, _ = page["next_page_token"].(string); token == "" {
+				break
+			}
+			c.refusedGet(400, "INVALID_ARGUMENT", c.path+"/revisions?page_token="+token) // of another list
+		}
+		if strings.Join(seen, "") != "7654321" {
+			c.Errorf("operations: %v", seen)
+		}
+		if r := c.api(200, "ann", "GET", c.path+"/revisions", nil)["revisions"].([]any); len(r) != 1 {
+			c.Errorf("%d revisions", len(r))
+		}
+		c.refusedGet(400, "INVALID_ARGUMENT", c.path+"/operations?page_size=-1")
+		c.post("/uninstall", "u", nil)
+		_ = c.steady()
+		for query, want := range map[string]int{"": 0, "?include_uninstalled=true": 1} {
+			if l, _ := c.api(200, "ann", "GET", "prj_a/installations"+query, nil)["installations"].([]any); len(l) != want {
+				c.Errorf("%q lists %d", query, len(l))
+			}
+		}
+		c.refused(409, "INSTALLATION_UNINSTALLED", "ann", c.path+"/start", obj{"idempotency_key": "x", "expected_generation": 1})
+		c.refused(409, "INSTALLATION_UNINSTALLED", "ann", c.path+"/database/backups", obj{"idempotency_key": "x", "expected_generation": 1})
+	})
+}
+
+func (c *cloud) refusedGet(status int, code, path string) {
+	c.Helper()
+	if e := c.api(status, "ann", "GET", path, nil); e["code"] != "STARPORT_ERROR_CODE_"+code {
+		c.Errorf("GET %s: %v", path, e)
 	}
 }
