@@ -72,3 +72,40 @@ func TestRefusesBadSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestMTLS(t *testing.T) {
+	want := MTLS{Addr: ":17501", CertFile: "/c", KeyFile: "/k", ClientCAFile: "/ca", SANSuffix: "agents.example"}
+	all := func(addr, suffix string) []string {
+		return []string{"--mtls-addr=" + addr, "--mtls-cert=/c", "--mtls-key=/k", "--mtls-client-ca=/ca", "--mtls-san-suffix=" + suffix}
+	}
+	for _, suffix := range []string{"agents.example", ".agents.example", ".Agents.EXAMPLE"} {
+		if c, err := load(t, all(":17501", suffix)...); err != nil || c.MTLS != want {
+			t.Errorf("%s: got %+v, %v", suffix, c, err)
+		}
+	}
+	for _, suffix := range []string{"", ".", "..agents.example", "*.agents.example", "*", "agents..example", "agents.example.", "agents example", " ", "-a.example", "a_b.example", "agents.example\n"} {
+		if _, err := load(t, all(":17501", suffix)...); err == nil {
+			t.Errorf("took the suffix %q", suffix)
+		}
+	}
+	for _, addr := range []string{"17501", ":", ":0", ":65536", ":https", "host"} {
+		if _, err := load(t, all(addr, "agents.example")...); err == nil {
+			t.Errorf("took the address %q", addr)
+		}
+	}
+	for i := range 5 {
+		args := all(":17501", "agents.example")
+		if _, err := load(t, args[i]); err == nil {
+			t.Errorf("took only %s", args[i])
+		}
+		if _, err := load(t, append(args[:i:i], args[i+1:]...)...); err == nil {
+			t.Errorf("took all but %s", args[i])
+		}
+	}
+	for name, value := range map[string]string{"ADDR": ":17501", "CERT": "/c", "KEY": "/k", "CLIENT_CA": "/ca", "SAN_SUFFIX": ".agents.example"} {
+		t.Setenv("STARPORT_MTLS_"+name, value)
+	}
+	if c, err := load(t); err != nil || c.MTLS != want {
+		t.Errorf("from the environment: got %+v, %v", c, err)
+	}
+}

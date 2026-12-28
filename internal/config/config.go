@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -34,6 +35,18 @@ type Config struct {
 	// SecretsDir has the credentials of Starport and the secrets of apps.
 	SecretsDir string
 	OIDC       OIDC
+	MTLS       MTLS
+}
+
+// MTLS is the listener for callers with a client certificate. Without Addr there is none.
+type MTLS struct {
+	Addr         string
+	CertFile     string
+	KeyFile      string
+	ClientCAFile string
+	// SANSuffix is the domain below which the DNS SANs of callers are, in lower
+	// case and without a leading dot.
+	SANSuffix string
 }
 
 // OIDC is the issuer of the callers' tokens. Without one the API refuses all.
@@ -57,6 +70,11 @@ func AddFlags(flags *pflag.FlagSet) {
 	flags.StringSlice("oidc-audience", nil, "accepted audience of the tokens; repeat for more")
 	flags.String("oidc-jwks-url", "", "URL of the issuer's keys (default: found by OIDC discovery)")
 	flags.String("oidc-ca-cert", "", "file with more certificate authorities for the issuer")
+	flags.String("mtls-addr", "", "host:port to listen on for callers with a client certificate; needs the other mtls settings")
+	flags.String("mtls-cert", "", "file with the server certificate of that listener (PEM)")
+	flags.String("mtls-key", "", "file with the key of --mtls-cert (PEM)")
+	flags.String("mtls-client-ca", "", "file with the certificate authorities of the callers (PEM)")
+	flags.String("mtls-san-suffix", "", "domain of the callers' DNS SANs: agents.example takes <name>.agents.example")
 }
 
 // Load reads the settings from flags, the environment and the config file, in
@@ -105,6 +123,14 @@ func Load(flags *pflag.FlagSet) (*Config, error) {
 	if err := cfg.OIDC.check(); err != nil {
 		return nil, err
 	}
+	cfg.MTLS = MTLS{Addr: v.GetString("mtls-addr"), CertFile: v.GetString("mtls-cert"), KeyFile: v.GetString("mtls-key"),
+		ClientCAFile: v.GetString("mtls-client-ca"), SANSuffix: v.GetString("mtls-san-suffix")}
+	if cfg.MTLS != (MTLS{}) {
+		if err := cfg.MTLS.check(); err != nil {
+			return nil, err
+		}
+		cfg.MTLS.SANSuffix = strings.ToLower(strings.TrimPrefix(cfg.MTLS.SANSuffix, "."))
+	}
 	if cfg.DB == "" {
 		dir, err := xdgDir("XDG_STATE_HOME", ".local/state")
 		if err != nil {
@@ -133,6 +159,25 @@ func (o OIDC) check() error {
 		if err := domain.CheckURL(o.JWKSURL); err != nil {
 			return fmt.Errorf("oidc-jwks-url: %w", err)
 		}
+	}
+	return nil
+}
+
+var sanSuffixRE = regexp.MustCompile(`^(?i)\.?[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$`)
+
+func (m MTLS) check() error {
+	if m.Addr == "" || m.CertFile == "" || m.KeyFile == "" || m.ClientCAFile == "" || m.SANSuffix == "" {
+		return errors.New("mtls-addr, mtls-cert, mtls-key, mtls-client-ca and mtls-san-suffix are needed together")
+	}
+	_, port, err := net.SplitHostPort(m.Addr)
+	if err != nil {
+		return fmt.Errorf("mtls-addr: %w", err)
+	}
+	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+		return fmt.Errorf("mtls-addr: port %q is not between 1 and 65535", port)
+	}
+	if !sanSuffixRE.MatchString(m.SANSuffix) {
+		return fmt.Errorf("mtls-san-suffix %q is not a domain such as agents.example", m.SANSuffix)
 	}
 	return nil
 }

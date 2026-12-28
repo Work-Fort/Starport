@@ -4,7 +4,9 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -17,6 +19,7 @@ import (
 	"github.com/Work-Fort/Starport/internal/domain"
 	"github.com/Work-Fort/Starport/internal/infra/factory"
 	"github.com/Work-Fort/Starport/internal/infra/httpapi"
+	"github.com/Work-Fort/Starport/internal/infra/mtls"
 	"github.com/Work-Fort/Starport/internal/infra/nexus"
 	"github.com/Work-Fort/Starport/internal/infra/oidc"
 	"github.com/Work-Fort/Starport/internal/infra/peer"
@@ -29,11 +32,18 @@ const (
 	reconcileEvery  = 5 * time.Second
 )
 
-// runDaemon serves until ctx ends or the listener fails. The database closes
-// after the last request.
+// runDaemon serves until ctx ends or a listener fails. The database closes after
+// the last request.
 func runDaemon(ctx context.Context, cfg *config.Config) (err error) {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: cfg.LogLevel})))
 
+	var certificates *tls.Config
+	if cfg.MTLS.Addr != "" { // before anything is written: without its files there is no start
+		certificates, err = mtls.ServerConfig(mtls.Files{Cert: cfg.MTLS.CertFile, Key: cfg.MTLS.KeyFile, ClientCA: cfg.MTLS.ClientCAFile})
+		if err != nil {
+			return fmt.Errorf("client-certificate listener: %w", err)
+		}
+	}
 	store, err := sqlstore.Open(ctx, cfg.DB)
 	if err != nil {
 		return err
@@ -65,20 +75,49 @@ func runDaemon(ctx context.Context, cfg *config.Config) (err error) {
 	background.Go(func() { app.NewReconciler(store, store, deployer).Run(ctx, reconcileEvery) })
 	background.Go(func() { worker.Run(ctx, reconcileEvery) })
 
-	server := api.Server(cfg.Addr)
-	listener, err := net.Listen("tcp", server.Addr)
+	servers := []*http.Server{api.Server(cfg.Addr)}
+	if certificates != nil {
+		server := api.CertificateServer(cfg.MTLS.Addr, mtls.Identify(cfg.MTLS.SANSuffix))
+		server.TLSConfig = certificates
+		servers = append(servers, server)
+	}
+	listeners, err := listen(servers)
 	if err != nil {
 		return err
 	}
-	return serve(ctx, server, listener, shutdownTimeout)
+	return serve(ctx, servers, listeners, shutdownTimeout)
 }
 
-// serve runs server until ctx ends or it fails, then gives the requests under
-// way until timeout to finish.
-func serve(ctx context.Context, server *http.Server, listener net.Listener, timeout time.Duration) error {
-	slog.Info("listening", "addr", listener.Addr().String())
-	failed := make(chan error, 1)
-	go func() { failed <- server.Serve(listener) }()
+// listen opens the address of every server, or none.
+func listen(servers []*http.Server) ([]net.Listener, error) {
+	var listeners []net.Listener
+	for _, s := range servers {
+		l, err := net.Listen("tcp", s.Addr)
+		if err != nil {
+			for _, open := range listeners {
+				err = errors.Join(err, open.Close())
+			}
+			return nil, err
+		}
+		listeners = append(listeners, l)
+	}
+	return listeners, nil
+}
+
+// serve runs each server on its listener until ctx ends or one of them fails. Then
+// it stops them all at once, and gives the requests under way until timeout to finish.
+func serve(ctx context.Context, servers []*http.Server, listeners []net.Listener, timeout time.Duration) error {
+	failed := make(chan error, len(servers))
+	for i, server := range servers {
+		slog.Info("listening", "addr", listeners[i].Addr().String(), "client_certificates", server.TLSConfig != nil)
+		go func() {
+			if server.TLSConfig != nil {
+				failed <- server.ServeTLS(listeners[i], "", "")
+				return
+			}
+			failed <- server.Serve(listeners[i])
+		}()
+	}
 
 	var err error
 	select {
@@ -88,9 +127,16 @@ func serve(ctx context.Context, server *http.Server, listener net.Listener, time
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 	defer cancel()
-	if stop := server.Shutdown(ctx); stop != nil {
-		slog.Warn("cutting the requests still under way", "err", stop)
-		err = errors.Join(err, server.Close())
+	cut := make([]error, len(servers))
+	var stopping sync.WaitGroup
+	for i, server := range servers {
+		stopping.Go(func() {
+			if stop := server.Shutdown(ctx); stop != nil {
+				slog.Warn("cutting the requests still under way", "addr", listeners[i].Addr().String(), "err", stop)
+				cut[i] = server.Close()
+			}
+		})
 	}
-	return err
+	stopping.Wait()
+	return errors.Join(append(cut, err)...)
 }

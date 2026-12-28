@@ -173,13 +173,13 @@ func (o Operator) Check() error {
 		}
 	}
 	for i, g := range o.Grants {
-		if g.Principal == "" || g.ProjectID == "" || (!g.Permission.apart() && !slices.Contains(ranks, g.Permission)) {
-			return invalid(fmt.Sprintf("grants[%d]", i), "want a principal, a project_id and a known permission")
+		if !g.Principal.grantable() || g.ProjectID == "" || (!g.Permission.apart() && !slices.Contains(ranks, g.Permission)) {
+			return invalid(fmt.Sprintf("grants[%d]", i), "want a principal (user:<sub> or mtls:<name>, with a name in lower case), a project_id and a known permission")
 		}
 	}
 	for i, g := range o.SecretGrants {
-		if g.Principal == "" || !opaqueRE.MatchString(g.Ref) {
-			return invalid(fmt.Sprintf("secret_grants[%d]", i), "want a principal and a ref_id")
+		if !g.Principal.grantable() || !opaqueRE.MatchString(g.Ref) {
+			return invalid(fmt.Sprintf("secret_grants[%d]", i), "want a principal (user:<sub> or mtls:<name>, with a name in lower case) and a ref_id")
 		}
 	}
 	for i, e := range o.Enrollments {
