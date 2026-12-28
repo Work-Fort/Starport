@@ -36,6 +36,21 @@ type Config struct {
 	SecretsDir string
 	OIDC       OIDC
 	MTLS       MTLS
+	UpstreamCA UpstreamCA
+}
+
+// UpstreamCA is the CA that issues the certificates of apps for the hop from Pylon.
+// Without URL there is none, and nothing of it is served.
+type UpstreamCA struct {
+	URL         string
+	Provisioner string
+	RootFile    string
+	CertFile    string
+	KeyFile     string
+	// DNSSuffix is the domain below which the names of apps are, one label each.
+	DNSSuffix string
+	// Nodes says which node each name in a client certificate stands for.
+	Nodes map[domain.Principal]string
 }
 
 // MTLS is the listener for callers with a client certificate. Without Addr there is none.
@@ -75,6 +90,13 @@ func AddFlags(flags *pflag.FlagSet) {
 	flags.String("mtls-key", "", "file with the key of --mtls-cert (PEM)")
 	flags.String("mtls-client-ca", "", "file with the certificate authorities of the callers (PEM)")
 	flags.String("mtls-san-suffix", "", "domain of the callers' DNS SANs: agents.example takes <name>.agents.example")
+	flags.String("upstream-ca-url", "", "https URL of the step-ca that issues the certificates of apps; needs the other upstream settings and the mtls ones")
+	flags.String("upstream-ca-provisioner", "", "name of its X5C provisioner")
+	flags.String("upstream-ca-root", "", "file with the only root certificates trusted for that CA and what it issues (PEM)")
+	flags.String("upstream-ca-x5c-cert", "", "file with the certificate that the provisioner knows Starport by, the leaf first (PEM)")
+	flags.String("upstream-ca-x5c-key", "", "file with the key of --upstream-ca-x5c-cert, only readable by its owner (PEM)")
+	flags.String("upstream-ca-dns-suffix", "", "domain of the names of apps: app-upstream.example takes <label>.app-upstream.example")
+	flags.StringSlice("upstream-tls-node-identities", nil, "Nexus nodes that may ask for those certificates, each <node ID>=<name in its client certificate>; repeat for more")
 }
 
 // Load reads the settings from flags, the environment and the config file, in
@@ -113,13 +135,7 @@ func Load(flags *pflag.FlagSet) (*Config, error) {
 	}
 	cfg.SecretsDir = v.GetString("secrets-dir")
 	cfg.OIDC = OIDC{Issuer: v.GetString("oidc-issuer"), JWKSURL: v.GetString("oidc-jwks-url"), CACertFile: v.GetString("oidc-ca-cert")}
-	for _, item := range v.GetStringSlice("oidc-audience") { // the environment separates them with commas
-		for a := range strings.SplitSeq(item, ",") {
-			if a = strings.TrimSpace(a); a != "" {
-				cfg.OIDC.Audiences = append(cfg.OIDC.Audiences, a)
-			}
-		}
-	}
+	cfg.OIDC.Audiences = list(v, "oidc-audience")
 	if err := cfg.OIDC.check(); err != nil {
 		return nil, err
 	}
@@ -131,6 +147,16 @@ func Load(flags *pflag.FlagSet) (*Config, error) {
 		}
 		cfg.MTLS.SANSuffix = strings.ToLower(strings.TrimPrefix(cfg.MTLS.SANSuffix, "."))
 	}
+	cfg.UpstreamCA = UpstreamCA{URL: v.GetString("upstream-ca-url"), Provisioner: v.GetString("upstream-ca-provisioner"),
+		RootFile: v.GetString("upstream-ca-root"), CertFile: v.GetString("upstream-ca-x5c-cert"), KeyFile: v.GetString("upstream-ca-x5c-key"),
+		DNSSuffix: v.GetString("upstream-ca-dns-suffix")}
+	var err error
+	if cfg.UpstreamCA.Nodes, err = nodeIdentities(list(v, "upstream-tls-node-identities")); err != nil {
+		return nil, err
+	}
+	if err := cfg.UpstreamCA.check(cfg.MTLS); err != nil {
+		return nil, err
+	}
 	if cfg.DB == "" {
 		dir, err := xdgDir("XDG_STATE_HOME", ".local/state")
 		if err != nil {
@@ -139,6 +165,66 @@ func Load(flags *pflag.FlagSet) (*Config, error) {
 		cfg.DB = filepath.Join(dir, "starport.db")
 	}
 	return cfg, nil
+}
+
+// list returns a setting with several values. The environment separates them with commas.
+func list(v *viper.Viper, name string) (out []string) {
+	for _, item := range v.GetStringSlice(name) {
+		for a := range strings.SplitSeq(item, ",") {
+			if a = strings.TrimSpace(a); a != "" {
+				out = append(out, a)
+			}
+		}
+	}
+	return out
+}
+
+// nodeIdentities reads <node ID>=<name>. Neither may be there twice: a certificate that
+// nodes share says nothing about which of them calls.
+func nodeIdentities(items []string) (map[domain.Principal]string, error) {
+	var out map[domain.Principal]string
+	nodes := map[string]bool{}
+	for _, item := range items {
+		node, name, _ := strings.Cut(item, "=")
+		who, err := domain.MTLSPrincipal(name)
+		if err != nil || node == "" {
+			return nil, fmt.Errorf("upstream-tls-node-identities: %q isn't <node ID>=<name>, with one DNS label in lower case", item)
+		}
+		if out[who] != "" || nodes[node] {
+			return nil, fmt.Errorf("upstream-tls-node-identities: %q has a node or a name for the second time", item)
+		}
+		if out == nil {
+			out = map[domain.Principal]string{}
+		}
+		out[who], nodes[node] = node, true
+	}
+	return out, nil
+}
+
+func (u UpstreamCA) check(m MTLS) error {
+	given := 0
+	values := []string{u.URL, u.Provisioner, u.RootFile, u.CertFile, u.KeyFile, u.DNSSuffix}
+	for _, v := range values {
+		if v != "" {
+			given++
+		}
+	}
+	if given == 0 && len(u.Nodes) == 0 {
+		return nil
+	}
+	if given < len(values) || len(u.Nodes) == 0 {
+		return errors.New("upstream-ca-url, -provisioner, -root, -x5c-cert, -x5c-key and -dns-suffix, and upstream-tls-node-identities, are needed together")
+	}
+	if m.Addr == "" {
+		return errors.New("upstream-ca-url needs the mtls settings: nodes only call that listener")
+	}
+	if err := domain.CheckURL(u.URL); err != nil || !strings.HasPrefix(u.URL, "https://") {
+		return errors.New("upstream-ca-url: want an https:// URL without a user or query")
+	}
+	if domain.CheckServerNameBelow("app."+u.DNSSuffix, u.DNSSuffix) != nil {
+		return fmt.Errorf("upstream-ca-dns-suffix %q is not a domain in lower case such as app-upstream.example", u.DNSSuffix)
+	}
+	return nil
 }
 
 func (o OIDC) check() error {

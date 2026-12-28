@@ -4,4 +4,7 @@
 set -euo pipefail
 
 mkdir -p build
-go test -race -coverprofile=build/coverage.out ./...
+# -race also checks every pointer conversion (checkptr). In SQLite, which is C
+# translated to Go, that takes half the time of the tests, so it is off there. Our
+# own code keeps it, and the race detector covers everything.
+go test -race -timeout 20m -gcflags='modernc.org/...=-d=checkptr=0' -coverprofile=build/coverage.out ./...

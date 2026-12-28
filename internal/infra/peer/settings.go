@@ -102,17 +102,39 @@ func (p *Peers) to(ctx context.Context, what string, pick func(domain.Settings) 
 }
 
 func (p *Peers) pylon(ctx context.Context) (*Pylon, error) {
-	c, err := p.to(ctx, "pylon", func(s domain.Settings) string { return s.PylonURL })
-	return NewPylon(c), err
+	var instances []string
+	c, err := p.to(ctx, "pylon", func(s domain.Settings) string {
+		instances = s.PylonInstances
+		return s.PylonURL
+	})
+	if err != nil {
+		return nil, err
+	}
+	readers := make([]*Client, len(instances))
+	for i, url := range instances {
+		if readers[i], err = p.to(ctx, "pylon", func(domain.Settings) string { return url }); err != nil {
+			return nil, err
+		}
+	}
+	return NewPylon(c, readers...), nil
 }
 
-// Route implements domain.Gateway.
-func (p *Peers) Route(ctx context.Context, id string) (domain.Route, error) {
+// HTTP returns the client that knows Starport's certificate and trusts the peers.
+func (p *Peers) HTTP(ctx context.Context) (*http.Client, error) {
+	s, err := p.settings.Settings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return p.client(ctx, s)
+}
+
+// Routes implements domain.Gateway.
+func (p *Peers) Routes(ctx context.Context, id string) ([]domain.Route, error) {
 	g, err := p.pylon(ctx)
 	if err != nil {
-		return domain.Route{}, err
+		return nil, err
 	}
-	return g.Route(ctx, id)
+	return g.Routes(ctx, id)
 }
 
 // Endpoint implements domain.Gateway.

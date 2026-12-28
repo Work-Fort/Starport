@@ -107,6 +107,10 @@ type Settings struct {
 	RollbackWindowHours int `json:"rollback_window_hours"`
 	// PylonURL is where ingress slots are. Without it there is no ingress.
 	PylonURL string `json:"pylon_url,omitempty"`
+	// PylonInstances are the URLs of every Pylon that serves the routes, if there is
+	// more than the one at PylonURL. Each has to know a route before it gets traffic.
+	// One behind a load balancer wouldn't tell what the others know.
+	PylonInstances []string `json:"pylon_instances,omitempty"`
 	// Nodes has the URL of Nexus on each node, by the node's ID.
 	Nodes map[string]string `json:"nodes,omitempty"`
 	// PeerCredential is the name of a credential with the client certificate and
@@ -159,6 +163,11 @@ func (o Operator) Check() error {
 		if s.PylonURL != "" {
 			if err := CheckURL(s.PylonURL); err != nil {
 				return invalid("settings.pylon_url", "%v", err)
+			}
+		}
+		for i, raw := range s.PylonInstances {
+			if err := CheckURL(raw); err != nil || s.PylonURL == "" || slices.Contains(s.PylonInstances[:i], raw) {
+				return invalid("settings.pylon_instances", "want a different https:// URL for each, next to pylon_url")
 			}
 		}
 		for node, raw := range s.Nodes {
@@ -223,8 +232,8 @@ func (e Enrollment) check(field string) error {
 			return invalid(at, "%v", err)
 		}
 		for _, o := range e.IngressSlots[:i] {
-			if o.Name == s.Name || o.RouteID == s.RouteID || o.EndpointID == s.EndpointID {
-				return invalid(at, "has the name, route or endpoint of another slot")
+			if o.Name == s.Name || o.shares(s) {
+				return invalid(at, "has the name, route, endpoint or server name of another slot")
 			}
 		}
 	}
@@ -297,11 +306,16 @@ func CheckURL(raw string) error {
 	return errors.New("want https://")
 }
 
-// SharedSlot refuses a route or endpoint that another enrollment has.
+// shares reports whether two slots have something that only one may have.
+func (s IngressSlot) shares(o IngressSlot) bool {
+	return s.RouteID == o.RouteID || s.EndpointID == o.EndpointID || s.ServerName != "" && s.ServerName == o.ServerName
+}
+
+// SharedSlot refuses a route, endpoint or server name that another enrollment has.
 func (e Enrollment) SharedSlot(o Enrollment) error {
 	for _, s := range e.IngressSlots {
-		if e.ID != o.ID && slices.ContainsFunc(o.IngressSlots, func(t IngressSlot) bool { return t.RouteID == s.RouteID || t.EndpointID == s.EndpointID }) {
-			return invalid("ingress_slots", "%s and %s share a route or endpoint", e.ID, o.ID)
+		if e.ID != o.ID && slices.ContainsFunc(o.IngressSlots, s.shares) {
+			return invalid("ingress_slots", "%s and %s share a route, endpoint or server name", e.ID, o.ID)
 		}
 	}
 	return nil

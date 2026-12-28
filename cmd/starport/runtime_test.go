@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Work-Fort/Starport/internal/config"
 	"github.com/Work-Fort/Starport/internal/domain"
 	"github.com/Work-Fort/Starport/internal/infra/sqlstore"
 )
@@ -439,7 +440,9 @@ func TestSecretsStayOut(t *testing.T) {
 func TestOperatorDocument(t *testing.T) {
 	t.Parallel()
 	db := filepath.Join(t.TempDir(), "s.db")
-	apply := func(document string) error { return applyOperator(t.Context(), db, strings.NewReader(document)) }
+	apply := func(document string) error {
+		return applyOperator(t.Context(), &config.Config{DB: db}, strings.NewReader(document))
+	}
 	must(t, apply(`{"settings": {"factory_url": "https://factory.example", "registry_host": "factory.example", "nexus_url": "https://nexus.example", "nexus_credential": "nexus"}}`))
 	for _, bad := range []string{
 		`{"setings": {}}`, `{} {}`, `{"grants": [{"principal": "user:x", "project_id": "p", "permission": "starport:root"}]}`,

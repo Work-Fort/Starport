@@ -69,7 +69,7 @@ func TestPeersKnowStarportByItsCertificate(t *testing.T) {
 	s := domain.Settings{PylonURL: server.URL, PeerCredential: "peer", PeerCA: "ca"}
 	slot := domain.IngressSlot{RouteID: "rt_1", EndpointID: "ep_1"}
 	ask := func() error {
-		_, err := New(settings{s}, held).Route(t.Context(), slot.RouteID)
+		_, err := New(settings{s}, held).Routes(t.Context(), slot.RouteID)
 		return err
 	}
 	if err := ask(); err == nil || caller != "one" {
@@ -79,7 +79,7 @@ func TestPeersKnowStarportByItsCertificate(t *testing.T) {
 	peers := New(settings{s}, held)
 	for _, name := range []string{"two", "three"} {
 		held["peer"] = identity(t, name)
-		_, _ = peers.Route(t.Context(), slot.RouteID)
+		_, _ = peers.Routes(t.Context(), slot.RouteID)
 		if caller != name {
 			t.Errorf("Pylon was called by %q, want %s", caller, name)
 		}

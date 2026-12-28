@@ -66,7 +66,7 @@ func TestAnswers(t *testing.T) {
 				w.WriteHeader(c.status)
 				_, _ = io.WriteString(w, c.body)
 			}))
-			_, route := p.Route(t.Context(), "rt_1")
+			_, route := p.Routes(t.Context(), "rt_1")
 			_, endpoint := p.Endpoint(t.Context(), "ep_1")
 			_, write := p.PointEndpoint(t.Context(), domain.Endpoint{ID: "ep_1", Address: domain.Address{Protocol: domain.ProtocolHTTP}}, nil)
 			for _, got := range []struct{ err, want error }{{route, c.read}, {endpoint, c.read}, {write, c.write}} {
@@ -81,7 +81,7 @@ func TestAnswers(t *testing.T) {
 	}
 	t.Run("an empty answer", func(t *testing.T) {
 		p := NewPylon(serve(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, `{}`) }))
-		_, route := p.Route(t.Context(), "rt_1")
+		_, route := p.Routes(t.Context(), "rt_1")
 		_, endpoint := p.Endpoint(t.Context(), "ep_1")
 		if !errors.Is(route, domain.ErrUnavailable) || !errors.Is(endpoint, domain.ErrUnavailable) {
 			t.Errorf("got %v and %v", route, endpoint)
@@ -110,10 +110,11 @@ func TestNewerPylon(t *testing.T) {
 		}
 		_, _ = io.WriteString(w, `{"endpoint":{"endpoint_id":"ep_1","state":"ENDPOINT_STATE_DRAINING"}}`)
 	}))
-	r, err := p.Route(t.Context(), "../endpoints")
-	if err != nil {
-		t.Fatal(err)
+	routes, err := p.Routes(t.Context(), "../endpoints")
+	if err != nil || len(routes) != 1 {
+		t.Fatalf("%v, %v", routes, err)
 	}
+	r := routes[0]
 	if r.Listener.Scope == domain.ScopeLoopback || r.Listener.Scope == domain.ScopePrivate || r.Listener.Protocol == domain.ProtocolHTTPS ||
 		r.Access.Mode == domain.AccessOpen || r.Access.Mode == domain.AccessAuthenticated || r.State == domain.RouteActive || r.State == domain.RoutePending {
 		t.Errorf("%+v", r)

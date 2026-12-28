@@ -29,7 +29,7 @@ func operatorCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return applyOperator(cmd.Context(), cfg.DB, cmd.InOrStdin())
+			return applyOperator(cmd.Context(), cfg, cmd.InOrStdin())
 		},
 	}
 	config.AddFlags(apply.Flags())
@@ -37,7 +37,7 @@ func operatorCommand() *cobra.Command {
 	return operator
 }
 
-func applyOperator(ctx context.Context, db string, in io.Reader) (err error) {
+func applyOperator(ctx context.Context, cfg *config.Config, in io.Reader) (err error) {
 	decoder := json.NewDecoder(in)
 	decoder.DisallowUnknownFields() // a misspelled member must not be lost
 	var document domain.Operator
@@ -47,7 +47,12 @@ func applyOperator(ctx context.Context, db string, in io.Reader) (err error) {
 	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
 		return errors.New("read the document: there is more than one")
 	}
-	store, err := sqlstore.Open(ctx, db)
+	if suffix := cfg.UpstreamCA.DNSSuffix; suffix != "" { // else a rollout finds out
+		if err := document.CheckUpstreamTLS(suffix); err != nil {
+			return err
+		}
+	}
+	store, err := sqlstore.Open(ctx, cfg.DB)
 	if err != nil {
 		return err
 	}

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -246,9 +247,15 @@ func (c *Client) EnsureNetwork(ctx context.Context, n domain.Network) (domain.Ne
 // nowhere: only a start has them, so repeating the create can't lose any.
 func request(w domain.Workload) *nexusv1.CreateVmRequest {
 	c := w.Component
+	env := c.Env
+	if len(w.Env) > 0 {
+		env = map[string]string{}
+		maps.Copy(env, c.Env)
+		maps.Copy(env, w.Env)
+	}
 	req := &nexusv1.CreateVmRequest{
 		Name: w.Name, IdempotencyKey: w.Key, Image: w.Image, NetworkId: w.Network.ID, ProjectId: w.ProjectID,
-		Cores: c.Cores, MemoryMib: c.MemoryMiB, StopGraceSec: c.DrainSec, Env: c.Env, RestartPolicy: "always",
+		Cores: c.Cores, MemoryMib: c.MemoryMiB, StopGraceSec: c.DrainSec, Env: env, RestartPolicy: "always",
 		Labels: map[string]string{labelInstallation: string(w.InstallationID),
 			labelGeneration: strconv.FormatInt(w.Generation, 10), labelComponent: c.Name, labelNetwork: w.Network.Name},
 	}

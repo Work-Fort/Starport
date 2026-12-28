@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/spf13/pflag"
+
+	"github.com/Work-Fort/Starport/internal/domain"
 )
 
 func load(t *testing.T, args ...string) (*Config, error) {
@@ -106,6 +108,48 @@ func TestMTLS(t *testing.T) {
 		t.Setenv("STARPORT_MTLS_"+name, value)
 	}
 	if c, err := load(t); err != nil || c.MTLS != want {
+		t.Errorf("from the environment: got %+v, %v", c, err)
+	}
+}
+
+func TestUpstreamCA(t *testing.T) {
+	mtls := []string{"--mtls-addr=:17501", "--mtls-cert=/c", "--mtls-key=/k", "--mtls-client-ca=/ca", "--mtls-san-suffix=agents.example"}
+	with := func(changes map[string]string) (args []string) {
+		for name, value := range map[string]string{"ca-url": "https://ca.example", "ca-provisioner": "starport", "ca-root": "/root", "ca-x5c-cert": "/x",
+			"ca-x5c-key": "/y", "ca-dns-suffix": "apps.example", "tls-node-identities": "node_1=node-1,node_2=node-2"} {
+			if changed, ok := changes[name]; ok {
+				value = changed
+			}
+			if value != "" {
+				args = append(args, "--upstream-"+name+"="+value)
+			}
+		}
+		return args
+	}
+	want := UpstreamCA{URL: "https://ca.example", Provisioner: "starport", RootFile: "/root", CertFile: "/x", KeyFile: "/y", DNSSuffix: "apps.example",
+		Nodes: map[domain.Principal]string{"mtls:node-1": "node_1", "mtls:node-2": "node_2"}}
+	if c, err := load(t, append(with(nil), mtls...)...); err != nil || !reflect.DeepEqual(c.UpstreamCA, want) {
+		t.Errorf("got %+v, %v", c, err)
+	}
+	if _, err := load(t, with(nil)...); err == nil {
+		t.Error("took it without the mtls settings")
+	}
+	for name, bad := range map[string][]string{
+		"ca-url": {"", "http://ca.example", "https://user:x@ca.example", "ca.example"}, "ca-provisioner": {""}, "ca-root": {""}, "ca-x5c-cert": {""}, "ca-x5c-key": {""},
+		"ca-dns-suffix":       {"", ".apps.example", "*.example", "Apps.example", "apps..example"},
+		"tls-node-identities": {"", "node_1", "=node-1", "node_1=", "node_1=a.b", "node_1=A", "node_1=a,node_1=b", "node_1=a,node_2=a"},
+	} {
+		for _, value := range bad {
+			if _, err := load(t, append(with(map[string]string{name: value}), mtls...)...); err == nil {
+				t.Errorf("took %s=%q", name, value)
+			}
+		}
+	}
+	for name, value := range map[string]string{"CA_URL": want.URL, "CA_PROVISIONER": "starport", "CA_ROOT": "/root", "CA_X5C_CERT": "/x", "CA_X5C_KEY": "/y",
+		"CA_DNS_SUFFIX": "apps.example", "TLS_NODE_IDENTITIES": "node_1=node-1, node_2=node-2"} {
+		t.Setenv("STARPORT_UPSTREAM_"+name, value)
+	}
+	if c, err := load(t, mtls...); err != nil || !reflect.DeepEqual(c.UpstreamCA, want) {
 		t.Errorf("from the environment: got %+v, %v", c, err)
 	}
 }
