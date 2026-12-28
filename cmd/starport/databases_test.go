@@ -110,7 +110,7 @@ func (w *world) submit(caller domain.Principal, c domain.Change) (domain.Operati
 
 func newWorld(t *testing.T, path string) *world {
 	t.Helper()
-	w := &world{T: t, path: path, dir: t.TempDir(), factory: newFactory(t)}
+	w := &world{T: t, path: path, dir: dbtest.Dir(t), factory: newFactory(t)}
 	var url string
 	w.nexus, url = startNexus(t)
 	w.write("secrets/sec_db/ver_1", "hunter2-one")
@@ -561,7 +561,7 @@ func TestBackupAndRestore(t *testing.T) {
 func TestEveryAnswerCanBeLost(t *testing.T) {
 	t.Parallel()
 	for lost := 1; ; lost++ {
-		w := newWorld(t, fmt.Sprintf("%s/%d.db", t.TempDir(), lost))
+		w := newWorld(t, dbtest.File(t))
 		w.nexus.loseAt = lost
 		w.ensure(spec())
 		w.components()
@@ -959,7 +959,7 @@ func TestNothingShowsASecret(t *testing.T) {
 func TestRestoreDrill(t *testing.T) {
 	t.Parallel()
 	programs := findPostgres(t)
-	w := newWorld(t, t.TempDir()+"/starport.db")
+	w := newWorld(t, dbtest.File(t))
 	w.nexus.postgres = programs
 	w.ensure(spec())
 	w.components()
@@ -1134,7 +1134,7 @@ func TestContractVectors(t *testing.T) {
 	purposes := map[string]domain.JobPurpose{"ONE_SHOT_JOB_PURPOSE_PRE_SWITCH_MIGRATION": domain.JobMigration,
 		"ONE_SHOT_JOB_PURPOSE_AD_HOC_BOOTSTRAP": domain.JobBootstrap, "ONE_SHOT_JOB_PURPOSE_AD_HOC_MAINTENANCE": domain.JobMaintenance}
 
-	w := up(t, t.TempDir()+"/starport.db")
+	w := up(t, dbtest.File(t))
 	refs := []string{"sec_db"}
 	for _, a := range vectors.Approved.Jobs {
 		approval := domain.JobApproval{Purpose: purposes[a.Purpose], Image: domain.ImageRef{Repository: a.Image.Repository, Digest: a.Image.Digest},
@@ -1335,7 +1335,7 @@ func TestADatabaseIsOnlyObserved(t *testing.T) {
 // and the port is never that of PostgreSQL.
 func TestReadinessNamesTheInstance(t *testing.T) {
 	t.Parallel()
-	w := newWorld(t, t.TempDir()+"/starport.db")
+	w := newWorld(t, dbtest.File(t))
 	taken := spec()
 	taken.Port = 15432
 	w.ensure(taken)

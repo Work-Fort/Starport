@@ -289,7 +289,7 @@ func (c *cloud) operator() domain.Operator {
 }
 
 func newCloud(t *testing.T, db string, more ...func(*cloud)) *cloud {
-	s := &service{T: t, db: db, dir: t.TempDir(), factory: newFactory(t), nexus: newNexus(t), clock: time.Now()}
+	s := &service{T: t, db: db, dir: dbtest.Dir(t), factory: newFactory(t), nexus: newNexus(t), clock: time.Now()}
 	data, _ := startNexus(t)
 	data.n = 1100 // IDs and addresses apart from those of the components
 	data.network = func(id string) obj {
@@ -634,7 +634,7 @@ func TestStarportCanEndAfterEveryChange(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			total := 0
 			t.Run("whole", func(t *testing.T) {
-				c := newCloud(t, filepath.Join(t.TempDir(), "starport.db"))
+				c := newCloud(t, dbtest.File(t))
 				run(c)
 				total = c.count()
 			})

@@ -100,7 +100,7 @@ func operator(f *fakeFactory, n *fakeNexus) domain.Operator {
 func eachService(t *testing.T, test func(s *service)) {
 	t.Parallel()
 	dbtest.Each(t, func(t *testing.T, db string) {
-		s := &service{T: t, db: db, dir: t.TempDir(), factory: newFactory(t), nexus: newNexus(t), clock: time.Now()}
+		s := &service{T: t, db: db, dir: dbtest.Dir(t), factory: newFactory(t), nexus: newNexus(t), clock: time.Now()}
 		for name, content := range map[string]string{"credentials/nexus": "nexus-token\n", "credentials/pull": "pull-token",
 			"credentials/pin-a": "pin-a-token", "credentials/pin-b": "pin-b-token", "secrets/sec_tls/v1": secretValue, "secrets/sec_tls/v2": secretValue + "-2"} {
 			file := filepath.Join(s.dir, name)
