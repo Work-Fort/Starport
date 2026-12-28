@@ -59,6 +59,8 @@ sql() { # <user> <password>
 }
 owner() { docker exec "$id" stat -c '%u:%g %a' "$1"; }
 
+same "user of the image" "$(docker image inspect -f '{{.Config.User}}' "$image")" 0:0 # Nexus takes no names
+
 setup "chown 1000:1000 /drive /empty && chmod 0700 /drive /empty"
 password first-password
 
