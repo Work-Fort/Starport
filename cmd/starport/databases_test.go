@@ -5,11 +5,14 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -79,7 +82,7 @@ func (w *world) enroll(n int, project string) {
 	w.factory.grants[credential+"-token"] = prefix
 	w.factory.mu.Unlock()
 	must(w.T, w.store.ApplyOperator(w.Context(), domain.Operator{Enrollments: []domain.Enrollment{{ID: fmt.Sprint("enr_", n), ProjectID: project, Slug: "web",
-		PinPrefix: prefix, PinCredential: credential, PullCredential: "pull", NetworkCIDR: fmt.Sprintf("10.91.%d.0/24", n), Secrets: []string{"sec_db"}}}}))
+		PinPrefix: prefix, PinCredential: credential, PullCredential: "pull", NetworkCIDR: fmt.Sprintf("10.91.%d.0/24", n), RestoreCIDR: fmt.Sprintf("10.92.%d.0/24", n), Secrets: []string{"sec_db"}}}}))
 }
 
 func (w *world) allow(grants ...domain.Grant) {
@@ -127,9 +130,19 @@ func newWorld(t *testing.T, path string) *world {
 	o, err := w.submit("admin", domain.Change{Kind: domain.OperationDeploy, ProjectID: "prj_1"})
 	must(t, err)
 	w.id = o.InstallationID
+	w.nexus.networks["net_app"], w.nexus.networks["net_quarantine"] = networksOf("net_app", "net_quarantine", w.id, 1)
 	w.allow(domain.Grant{Principal: "runner", ProjectID: "prj_1", Installation: w.id, Permission: domain.PermissionRead},
 		domain.Grant{Principal: "runner", ProjectID: "prj_1", Installation: w.id, Permission: domain.PermissionRunJob})
 	return w
+}
+
+// networksOf returns the networks that Starport makes for an installation with the nth
+// enrollment.
+func networksOf(app, quarantine string, id domain.InstallationID, n int) (obj, obj) {
+	sum := sha256.Sum256(fmt.Appendf(nil, "%q", []any{id}))
+	name := "starport-" + hex.EncodeToString(sum[:6])
+	return obj{"id": app, "name": name, "cidr": fmt.Sprintf("10.91.%d.0/24", n), "isolation": "strict", "vpn_expose": false, "firewall_rules": []any{}},
+		obj{"id": quarantine, "name": name + "-restore", "cidr": fmt.Sprintf("10.92.%d.0/24", n), "isolation": "strict", "vpn_expose": false, "firewall_rules": []any{}}
 }
 
 func (w *world) databases() nexus.Databases {
@@ -265,14 +278,108 @@ func TestTheDatabaseIsPrivate(t *testing.T) {
 			t.Errorf("%+v, %v", pins, err)
 		}
 
-		open := newWorld(t, t.TempDir()+"/open.db")
-		_, err = open.store.EnsureDatabase(t.Context(), domain.NewDatabase{InstallationID: open.id, Network: "net_open", Quarantine: "net_quarantine", Spec: spec()})
-		must(t, err)
-		fails(t, open.worker.Pass(t.Context()), domain.ErrPermissionDenied)
-		if open.nexus.one("sp-db") != nil {
-			t.Error("a database runs on a network that isn't private")
-		}
 	})
+}
+
+// spoiled are networks that aren't as Starport makes them, and members that it
+// didn't put there.
+var spoiled = map[string]func(network obj, foreign func(labels obj)){
+	"vpc":         func(n obj, _ func(obj)) { n["isolation"] = "vpc" },
+	"none":        func(n obj, _ func(obj)) { n["isolation"] = "none" },
+	"sandbox":     func(n obj, _ func(obj)) { n["isolation"] = "sandbox" },
+	"unknown":     func(n obj, _ func(obj)) { delete(n, "isolation") },
+	"on the VPN":  func(n obj, _ func(obj)) { n["vpn_expose"] = true },
+	"a deny rule": func(n obj, _ func(obj)) { n["firewall_rules"] = []obj{{"direction": "egress", "action": "deny"}} },
+	"an allow rule": func(n obj, _ func(obj)) {
+		n["firewall_rules"] = []obj{{"direction": "egress", "action": "allow", "cidr": "10.0.0.0/8"}}
+	},
+	"another block": func(n obj, _ func(obj)) { n["cidr"] = "10.99.0.0/24" },
+	"a stranger":    func(_ obj, foreign func(obj)) { foreign(nil) },
+	"another tenant": func(_ obj, foreign func(obj)) {
+		foreign(obj{"starport.network": "starport-other", "starport.key": "spd_other"})
+	},
+}
+
+// stranger puts a VM on network that Starport didn't make for it.
+func (n *dbNexus) stranger(network obj) func(labels obj) {
+	return func(labels obj) {
+		n.foreign = []obj{{"id": "vm_x", "name": "x", "state": "running", "network_id": network["id"], "labels": labels}}
+	}
+}
+
+func TestNoDatabaseOrJobOnAnOpenNetwork(t *testing.T) {
+	t.Parallel()
+	changes := maps.Clone(spoiled)
+	changes["another name"] = func(n obj, _ func(obj)) { n["name"] = "starport-other" }
+	changes["another ID"] = func(n obj, _ func(obj)) { n["id"] = "net_other" }
+	for name, spoil := range changes {
+		t.Run(name, func(t *testing.T) {
+			each(t, func(t *testing.T, path string) {
+				w := newWorld(t, path)
+				w.ensure(spec())
+				network := w.nexus.networks["net_app"]
+				good := maps.Clone(network)
+				spoil(network, w.nexus.stranger(network))
+				fails(t, w.worker.Pass(t.Context()), domain.ErrPermissionDenied)
+				if w.nexus.one("sp-db") != nil {
+					t.Fatal("a database runs there")
+				}
+				w.nexus.networks["net_app"], w.nexus.foreign = good, nil
+				w.components()
+				w.pass()
+				if w.nexus.one("sp-db") == nil {
+					t.Fatal("no database runs on the good one")
+				}
+				w.approve(domain.JobBootstrap)
+				_, err := w.request("runner", domain.NewTask{Kind: domain.OperationJob, Purpose: domain.JobBootstrap, Job: job()})
+				must(t, err)
+				w.nexus.networks["net_app"] = network
+				spoil(network, w.nexus.stranger(network))
+				fails(t, w.worker.Pass(t.Context()), domain.ErrPermissionDenied)
+				if w.nexus.one("sp-job") != nil {
+					t.Error("a job runs there")
+				}
+			})
+		})
+	}
+}
+
+// TestARestoreIsCheckedApart: nothing else is on the network for it, not even
+// another VM of Starport's, and it has no port on the host.
+func TestARestoreIsCheckedApart(t *testing.T) {
+	t.Parallel()
+	changes := maps.Clone(spoiled)
+	changes["another check"] = nil
+	changes["a published port"] = nil
+	for name, spoil := range changes {
+		t.Run(name, func(t *testing.T) {
+			each(t, func(t *testing.T, path string) {
+				w := up(t, path)
+				backup := w.do(domain.NewTask{Kind: domain.OperationBackup})
+				network := w.nexus.networks["net_quarantine"]
+				good := maps.Clone(network)
+				switch name {
+				case "another check":
+					w.nexus.stranger(network)(obj{"starport.network": network["name"], "starport.key": "spo_other"})
+				case "a published port":
+					w.nexus.publishes = true
+				default:
+					spoil(network, w.nexus.stranger(network))
+				}
+				task, err := w.request("admin", domain.NewTask{Kind: domain.OperationRestore, BackupID: backup.BackupID, Target: "again"})
+				must(t, err)
+				before := w.database()
+				fails(t, w.worker.Pass(t.Context()), domain.ErrPermissionDenied)
+				if after := w.database(); after.Drive != before.Drive || len(w.nexus.vms) != 1 {
+					t.Fatalf("%d VMs, %+v", len(w.nexus.vms), after)
+				}
+				w.nexus.networks["net_quarantine"], w.nexus.foreign, w.nexus.publishes = good, nil, false
+				if task = w.finish(task.ID); task.State != domain.TaskSucceeded {
+					t.Errorf("%+v", task)
+				}
+			})
+		})
+	}
 }
 
 func TestRetentionIsTheDefaultAndTheOnlyPolicy(t *testing.T) {
@@ -592,7 +699,7 @@ func TestAnAdHocJobRunsOnce(t *testing.T) {
 		must(t, err)
 		w.pass()
 		vm := w.nexus.one("sp-job")
-		if vm == nil || vm.started != 1 || vm.body["network_id"] != "net_app" || vm.body["restart_policy"] != "none" || len(vm.body["env"].(obj)) != 4 {
+		if vm == nil || vm.started != 1 || vm.body["network_id"] != "net_app" || vm.body["restart_policy"] != "none" || vm.told["STARPORT_DATABASE_HOST"] != w.nexus.one("sp-db").ip || len(vm.told) != 4 {
 			t.Fatalf("%+v", vm)
 		}
 		if files := vm.secrets; len(files) != 1 || files[0].(obj)["name"] != "db-password" {
@@ -658,7 +765,7 @@ func unknownMigration(t *testing.T, exitCode int, outcome domain.MigrationAction
 		approval := w.approve(domain.JobMigration)
 
 		// The answer to the start is lost. It ran, and Starport finds that out.
-		w.nexus.loseAt = w.nexus.changes + 2
+		w.nexus.loseAt = w.nexus.changes + 3
 		step(domain.MigrationBlock, domain.ErrUnavailable)
 		w.restart()
 		step(domain.MigrationWait, nil)
@@ -793,9 +900,8 @@ func TestTenantsAreApart(t *testing.T) {
 		w.enroll(2, "prj_2")
 		i, err := w.submit("other", domain.Change{Kind: domain.OperationDeploy, ProjectID: "prj_2"})
 		must(t, err)
-		w.nexus.networks["net_app2"] = obj{"isolation": "vpc"}
-		w.nexus.networks["net_quarantine2"] = obj{"isolation": "strict"}
 		w.id = i.InstallationID
+		w.nexus.networks["net_app2"], w.nexus.networks["net_quarantine2"] = networksOf("net_app2", "net_quarantine2", w.id, 2)
 		_, err = w.store.EnsureDatabase(t.Context(), domain.NewDatabase{InstallationID: w.id, Network: "net_app2", Quarantine: "net_quarantine2", Spec: spec()})
 		must(t, err)
 		w.components()

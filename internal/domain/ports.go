@@ -165,13 +165,18 @@ type Registry interface {
 // Compute is Nexus.
 type Compute interface {
 	// EnsureNetwork returns the network, and makes it if needed. One of that name
-	// that isn't as isolated or has another block is ErrConflict.
+	// that CheckNetwork would refuse is never taken.
 	EnsureNetwork(ctx context.Context, n Network) (Network, error)
+	// CheckNetwork fails with ErrPermissionDenied unless the network is exactly n,
+	// closed to everything outside, and has no members but those of n.
+	CheckNetwork(ctx context.Context, n Network) error
 	// Create makes the workload once per key, without starting it.
 	Create(ctx context.Context, w Workload) (Resource, error)
 	// Find returns the resource with a name if it belongs to the unit, and
 	// ErrNotFound if there is none.
 	Find(ctx context.Context, u Unit) (Resource, error)
+	// SetEnv sets these variables and keeps the others. The next start uses them.
+	SetEnv(ctx context.Context, id string, env map[string]string) error
 	// Start starts it with these secret files and no others.
 	Start(ctx context.Context, id string, files []ResolvedFile) error
 	Stop(ctx context.Context, id string, graceSec int32) error
@@ -355,13 +360,13 @@ type Snapshot struct {
 	SizeBytes int64
 }
 
-// Instance is one running server for a database. Its address on Network depends
-// only on Key. It has no other address.
+// Instance is one running server for a database. It has one address, on Network,
+// which another Epoch doesn't keep.
 type Instance struct {
 	Key       string
 	Epoch     int64
 	ProjectID string
-	Network   string
+	Network   Network
 	Drive     string
 	Image     string // "<host>/<repository>@sha256:<hex>"
 	Spec      DatabaseSpec
@@ -372,6 +377,9 @@ type DatabaseRuntime interface {
 	CreateDrive(ctx context.Context, d Drive) (string, error)
 	// Running reports whether exactly this instance runs and answers.
 	Running(ctx context.Context, i Instance) (bool, error)
+	// Host returns where on its network exactly this instance is. It fails with
+	// ErrUnavailable if there is none or it has no address.
+	Host(ctx context.Context, i Instance) (string, error)
 	// StartInstance returns when i answers. An instance of an earlier epoch is
 	// fenced first, so i has to be the recorded writer. It fails with ErrSingleWriter if
 	// something else has the drive, and with ErrStale if i was there and is gone,
@@ -397,8 +405,8 @@ type DatabaseRuntime interface {
 // JobRuntime runs jobs, by the ID of their run. They are never restarted.
 type JobRuntime interface {
 	Observe(ctx context.Context, id JobRunID) (JobObservation, error)
-	// Start runs image. It fails with ErrOutcomeUnknown if there was one with this ID already and
+	// Start runs r. It fails with ErrOutcomeUnknown if there was one with this ID already and
 	// it isn't known what it did. It never starts one that has started.
-	Start(ctx context.Context, r JobRun, image string, files []ResolvedFile) error
+	Start(ctx context.Context, r JobRun, with JobStart) error
 	Stop(ctx context.Context, id JobRunID) error
 }

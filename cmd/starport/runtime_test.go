@@ -53,7 +53,7 @@ func TestDeploy(t *testing.T) {
 		}
 		for _, vm := range vms {
 			network := s.nexus.networks[strings.TrimPrefix(vm.request["network_id"].(string), "net_")]
-			if network["isolation"] != "vpc" || network["cidr"] != "10.90.1.0/24" || network["vpn_expose"] != nil {
+			if network["isolation"] != "strict" || network["cidr"] != "10.90.1.0/24" || network["vpn_expose"] != nil || network["firewall_rules"] != nil {
 				s.Errorf("the network is %v", network)
 			}
 			for _, field := range []string{"command", "args", "shares", "remote_devices", "runtime", "allow_root", "secret_files"} {

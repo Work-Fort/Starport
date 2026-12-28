@@ -56,6 +56,24 @@ func (w *Worker) ready(d domain.Database) error {
 	return domain.ErrNotReady
 }
 
+// host returns where on its network the instance of d is that runs now. It is looked
+// up each time: the next instance is elsewhere.
+func (w *Worker) host(ctx context.Context, d domain.Database, on domain.Network) (string, error) {
+	if err := w.ready(d); err != nil {
+		return "", err
+	}
+	i := instance(d, d.Epoch)
+	i.Network = on
+	host, err := w.databases.Host(ctx, i)
+	if errors.Is(err, domain.ErrStale) || errors.Is(err, domain.ErrSingleWriter) {
+		return "", fmt.Errorf("the database is being replaced: %w", domain.ErrNotReady)
+	}
+	if err != nil {
+		return "", fmt.Errorf("address of the database: %w", err)
+	}
+	return host, nil
+}
+
 // Runtimes is what a Worker acts on.
 type Runtimes struct {
 	Databases domain.DatabaseRuntime
@@ -135,8 +153,14 @@ func (w *Worker) Pass(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
+// instance returns an instance of d without its network, which is enough to find it.
 func instance(d domain.Database, epoch int64) domain.Instance {
-	return domain.Instance{Key: string(d.ID), Epoch: epoch, ProjectID: d.ProjectID, Network: d.Network, Drive: d.Drive, Spec: d.Spec}
+	return domain.Instance{Key: string(d.ID), Epoch: epoch, ProjectID: d.ProjectID, Drive: d.Drive, Spec: d.Spec}
+}
+
+// networkOf returns the network of the installation of d.
+func networkOf(d domain.Database, e domain.Enrollment) domain.Network {
+	return domain.Network{ID: d.Network, Name: networkName(d.InstallationID), CIDR: e.NetworkCIDR}
 }
 
 // enrollment returns what the operator allows an installation now.
@@ -292,6 +316,7 @@ func (w *Worker) start(ctx context.Context, d domain.Database) error {
 	if err != nil {
 		return err
 	}
+	now.Network = networkOf(d, e)
 	credential := d.Credential()
 	password, err := w.resolve(ctx, e, credential)
 	if err != nil {
@@ -490,7 +515,8 @@ func (w *Worker) prepare(ctx context.Context, d domain.Database, t *domain.Task)
 	if epoch, err = w.store.BeginPrepare(ctx, t.ID, epoch); err != nil {
 		return err
 	}
-	check := domain.Instance{Key: string(t.ID), Epoch: epoch, ProjectID: d.ProjectID, Network: d.Quarantine, Drive: t.Drive, Image: image, Spec: d.Spec}
+	apart := domain.Network{ID: d.Quarantine, Name: restoreNetworkName(d.InstallationID), CIDR: e.RestoreCIDR, Only: string(t.ID)}
+	check := domain.Instance{Key: string(t.ID), Epoch: epoch, ProjectID: d.ProjectID, Network: apart, Drive: t.Drive, Image: image, Spec: d.Spec}
 	err = w.databases.StartInstance(ctx, check, password)
 	if err == nil {
 		// The backup can hold a retired password. It goes before the drive gets

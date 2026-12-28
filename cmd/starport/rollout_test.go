@@ -74,8 +74,9 @@ type cloud struct {
 	kill    context.CancelFunc
 	ctx     context.Context
 	dead    bool
-	jobExit obj // how jobs end; nil: they go on
-	drives  int // how many the database should have had
+	jobExit obj  // how jobs end; nil: they go on
+	drives  int  // how many the database should have had
+	repairs bool // a unit that serves may be restarted in place
 }
 
 // changed counts a change outside, and ends Starport if it is the one to do so after.
@@ -115,8 +116,8 @@ func (c *cloud) serveNexus(w http.ResponseWriter, r *http.Request) {
 	r.Body = io.NopCloser(strings.NewReader(string(raw)))
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/v1/"), "/")
 	n := c.nexus
-	switch {
-	case r.URL.Path == "/v1/node/publish":
+	switch r.URL.Path {
+	case "/v1/node/publish":
 		n.mu.Lock()
 		ports := []obj{}
 		for _, vm := range n.vms {
@@ -128,15 +129,14 @@ func (c *cloud) serveNexus(w http.ResponseWriter, r *http.Request) {
 		n.mu.Unlock()
 		_ = json.NewEncoder(w).Encode(obj{"settings": obj{"allowed_sources": []string{"10.0.0.5/32", "fd00::5"}}, "ports": ports})
 		return
-	case parts[0] == "networks" && len(parts) == 2 && strings.HasPrefix(parts[1], "net_"):
+	case "/v1/vms":
 		n.mu.Lock()
-		found := n.networks[strings.TrimPrefix(parts[1], "net_")]
+		list := n.list()
 		n.mu.Unlock()
-		if found == nil {
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(found)
+		c.data.mu.Lock() // which may wait for n
+		list = append(list, c.data.list()...)
+		c.data.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(list)
 		return
 	}
 	ofApp := parts[0] == "networks" || r.URL.Path == "/v1/keyed/vms" && strings.Contains(string(raw), `"name":"starport-`)
@@ -148,7 +148,7 @@ func (c *cloud) serveNexus(w http.ResponseWriter, r *http.Request) {
 			}
 			ofApp = true
 			if len(parts) > 2 && parts[2] == "stop" || r.Method == http.MethodDelete {
-				if c.pylon.serves() == vm.host {
+				if c.pylon.serves() == vm.host && !c.repairs {
 					c.Errorf("%s %s while traffic goes there", r.Method, name)
 				}
 			}
@@ -274,7 +274,12 @@ func (c *cloud) operator() domain.Operator {
 func newCloud(t *testing.T, db string) *cloud {
 	s := &service{T: t, db: db, dir: t.TempDir(), factory: newFactory(t), nexus: newNexus(t), clock: time.Now()}
 	data, _ := startNexus(t)
-	data.n = 1000 // IDs apart from those of the components
+	data.n = 1100 // IDs and addresses apart from those of the components
+	data.network = func(id string) obj {
+		s.nexus.mu.Lock()
+		defer s.nexus.mu.Unlock()
+		return s.nexus.networks[strings.TrimPrefix(id, "net_")]
+	}
 	c := &cloud{service: s, data: data, drives: 1, jobExit: obj{"exit_reason": "exited", "last_exit_code": 0, "started_at": "x"},
 		pylon: &gateway{route: openRoute(), revision: 3, endpoint: obj{"endpoint_id": "ep_1", "project_id": "prj_a", "source": "starport",
 			"source_ref": "", "protocol": "ROUTE_PROTOCOL_HTTP", "state": "ENDPOINT_STATE_STOPPED"}}}
@@ -413,10 +418,11 @@ func (c *cloud) expect(when, d string) {
 	all := len(c.nexus.vms)
 	c.nexus.mu.Unlock()
 	c.data.mu.Lock()
-	servers, drives, jobs := 0, 0, map[string]int{}
+	servers, drives, jobs, host := 0, 0, map[string]int{}, ""
 	for name, vm := range c.data.vms {
 		if strings.HasPrefix(name, "sp-db") && vm.state == "running" {
 			servers++
+			host = vm.ip
 		}
 		if strings.HasPrefix(name, "sp-job") {
 			jobs[name] += vm.started
@@ -461,9 +467,10 @@ func (c *cloud) expect(when, d string) {
 		if vm != front && vm.request["endpoints"] != nil {
 			c.Errorf("%s: %v listens on the host", when, vm.request["name"])
 		}
-		// Every component only knows those of its own revision.
-		if api == nil || vm.request["env"].(obj)["STARPORT_HOST_API"] != api.request["name"] {
-			c.Errorf("%s: %v is told %v", when, vm.request["name"], vm.request["env"])
+		// Every component only knows those of its own revision, and the database that
+		// runs now.
+		if api == nil || vm.told["STARPORT_HOST_API"] != api.ip || vm.told["STARPORT_HOST_WEB"] != front.ip || vm.told["STARPORT_DATABASE_HOST"] != host {
+			c.Errorf("%s: %v is told %v", when, vm.request["name"], vm.told)
 		}
 	}
 }

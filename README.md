@@ -178,7 +178,8 @@ with what is open:
 3. Make the private network, the database, and one VM per component, which is only for
    this generation. Only the publishable ports of front components get a port on the host.
 4. Wait for the database, and run the migration once.
-5. Start the VMs with their secrets and wait until they are ready.
+5. Tell every VM the addresses of the others and of the database, start them with their
+   secrets and wait until they are ready.
 6. Point the endpoints at the new revision, and read route and endpoint again.
 7. Record the revision as active, and stop and remove the VMs of the one before.
 
@@ -191,8 +192,25 @@ set any that begin with `STARPORT_`:
 
 | Variable | |
 |---|---|
-| `STARPORT_HOST_<COMPONENT>` | the name of a component of the same revision, such as `STARPORT_HOST_MY_API` for `my-api` |
-| `STARPORT_DATABASE_HOST`, `_PORT`, `_NAME`, `_USER` | the database. Its password is a secret file |
+| `STARPORT_HOST_<COMPONENT>` | the private IP address of a component of the same revision, such as `STARPORT_HOST_MY_API` for `my-api` |
+| `STARPORT_DATABASE_HOST`, `_PORT`, `_NAME`, `_USER` | the database, by its private IP address. Its password is a secret file |
+
+Nexus assigns the addresses when it makes the VMs, and keeps them over a restart. Nothing
+starts before all of them are known; there are no names to fall back to. A database
+instance that is replaced gets another address. Starport then restarts the components that
+run, with the new one, so they are briefly away.
+
+**Networks:** each installation has a Nexus network of its own, and another one where
+restores are checked. Both have the isolation `strict`, no firewall rules and no VPN
+exposure. Their VMs reach each other and nothing else: not the host or its DNS, not the
+LAN or VPN, not the internet. The only way in is a published port of a front component;
+a database, a job and a restore check have none. There is no setting for outbound access.
+
+Starport takes no network that differs in ID, name, block, isolation, exposure or rules,
+or that has a VM which Starport didn't make for it. It checks that on each pass of a
+rollout, and again before it starts a component, database, job or restore check. If it
+doesn't fit, nothing starts, and an operator has to put the network right: Starport
+doesn't change it. A VM that already runs isn't stopped for it.
 
 A **rollback** goes back to a revision that was active before, and runs no migration. It
 is refused if the credential or size of the database has changed since, or the images
@@ -263,7 +281,8 @@ pin, no database or job starts.
 slug is free. The enrollment isn't: another installation with that slug needs one of
 its own, with another prefix and network.
 
-Nexus's policy must let Starport's principal use `allow_root` and the tag `do-not-reap`
+Nexus's policy must let Starport's principal list all VMs of the node, change and read the
+environment of its own, and use `allow_root` and the tag `do-not-reap`
 for the database VM. Its image must run PostgreSQL as user 999, as the official
 Debian one does.
 

@@ -98,6 +98,11 @@ func (w *Worker) startJob(ctx context.Context, r domain.JobRun, fresh bool) erro
 	if err := d.CheckSecretFiles(r.Spec.SecretFiles, "job"); err != nil {
 		return refuse(fmt.Errorf("the password was changed: %w", domain.ErrSecretsMissing))
 	}
+	on := networkOf(d, e)
+	host, err := w.host(ctx, d, on)
+	if err != nil {
+		return err
+	}
 	files := make([]domain.ResolvedFile, 0, len(r.Spec.SecretFiles))
 	defer func() {
 		for _, f := range files {
@@ -122,8 +127,8 @@ func (w *Worker) startJob(ctx context.Context, r domain.JobRun, fresh bool) erro
 	if r, err = w.store.BeginJob(ctx, r); err != nil {
 		return err
 	}
-	r.Database = &d
-	if err := w.jobs.Start(ctx, r, image, files); err != nil {
+	if err := w.jobs.Start(ctx, r, domain.JobStart{Image: image, Network: on, Files: files,
+		Env: domain.Addresses{Database: &d, DatabaseHost: host}.Env()}); err != nil {
 		if errors.Is(err, domain.ErrOutcomeUnknown) {
 			return errors.Join(err, w.unknown(ctx, r))
 		}
