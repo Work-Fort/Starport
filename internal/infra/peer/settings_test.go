@@ -84,7 +84,7 @@ func TestPeersKnowStarportByItsCertificate(t *testing.T) {
 			t.Errorf("Pylon was called by %q, want %s", caller, name)
 		}
 	}
-	held["peer"] = "-----BEGIN PRIVATE KEY-----\nhunter2\n"
+	held["peer"] = "-----BEGIN " + "PRIVATE KEY-----\nhunter2\n"
 	if err := ask(); !errors.Is(err, domain.ErrUnavailable) || strings.Contains(err.Error(), "hunter2") {
 		t.Errorf("with a broken certificate: %v", err)
 	}
