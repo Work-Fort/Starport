@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,6 +20,9 @@ import (
 )
 
 type obj = map[string]any
+
+// nexusName is what Nexus takes as the name of a network, VM, drive or snapshot.
+var nexusName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,22}[a-z0-9])?$`)
 
 // fake is a service that a test can cut off, make fail, and look into.
 type fake struct {
@@ -248,6 +252,9 @@ func (n *fakeNexus) handle(who, call string, r *http.Request, in obj) (int, any)
 		name = strings.TrimPrefix(strings.TrimPrefix(name, "/"), "net_") // by name or ID
 		if r.Method == http.MethodPost {
 			name = in["name"].(string)
+			if !nexusName.MatchString(name) {
+				return problem(400, "")
+			}
 			if n.networks[name] != nil {
 				return problem(409, "RESOURCE_NAME_TAKEN")
 			}
@@ -263,6 +270,9 @@ func (n *fakeNexus) handle(who, call string, r *http.Request, in obj) (int, any)
 	if call == "POST /v1/keyed/vms" {
 		key := in["idempotency_key"].(string)
 		name := in["name"].(string)
+		if !nexusName.MatchString(name) {
+			return problem(400, "")
+		}
 		if before := n.keys[key]; before != nil {
 			if !reflect.DeepEqual(before, in) {
 				return problem(409, "IDEMPOTENCY_CONFLICT")
