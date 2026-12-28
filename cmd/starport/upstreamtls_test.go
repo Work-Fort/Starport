@@ -22,7 +22,6 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -997,7 +996,7 @@ func TestStarportCanEndWhileItEnrolls(t *testing.T) {
 	}
 	var cuts []int
 	t.Run("whole", func(t *testing.T) {
-		a := newAppCloud(t, filepath.Join(t.TempDir(), "starport.db"))
+		a := newAppCloud(t, dbtest.File(t))
 		run(a)
 		for i, change := range a.changes {
 			if strings.Contains(change, "drv_key") || strings.Contains(change, "/v1/keyed/") || strings.HasPrefix(change, "DELETE /v1/vms") || change == "PATCH endpoint" {

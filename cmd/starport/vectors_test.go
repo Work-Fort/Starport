@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/Work-Fort/Starport/internal/domain"
+	"github.com/Work-Fort/Starport/internal/infra/dbtest"
 )
 
 type apiVectors struct {
@@ -89,7 +90,7 @@ func TestContractRequests(t *testing.T) {
 		return "", nil
 	}
 
-	c := newCloud(t, t.TempDir()+"/starport.db")
+	c := newCloud(t, dbtest.File(t))
 	for repo, d := range map[string]string{"repo_web": "a", "repo_api": "b", "repo_postgres": "c", "repo_migrate": "d"} {
 		c.factory.images[repo+"@"+digest(d)] = true
 	}
