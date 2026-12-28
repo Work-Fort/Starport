@@ -24,6 +24,10 @@ curl http://127.0.0.1:17500/v1/health   # {"ok":true}
 | `secrets-dir` | | credentials and secrets, see [below](#secrets) |
 | `oidc-issuer`, `oidc-audience` | | who issues the tokens of callers, and for whom; without them the API answers `503` |
 | `oidc-jwks-url`, `oidc-ca-cert` | | the issuer's keys, if discovery doesn't find them, and its certificate authority |
+| `mtls-addr` | | a second address, `host:port`, for callers with a [client certificate](#client-certificates) |
+| `mtls-cert`, `mtls-key` | | PEM files with the server certificate of that listener and its key |
+| `mtls-client-ca` | | PEM file with the certificate authorities of the callers; no others are trusted |
+| `mtls-san-suffix` | | domain of the callers' names, such as `agents.example` |
 | `log-level` | `info` | `debug`, `info`, `warn` or `error` |
 | `config` | `$XDG_CONFIG_HOME/starport/config.yaml` | YAML file with the settings above |
 
@@ -37,6 +41,25 @@ other state belongs in the database.
 service manifest for Pylon: `267` means healthy, without a UI. Neither needs a
 sign-in. On `SIGTERM` the daemon gives requests 10 seconds to finish, and then
 closes the database.
+
+### Client certificates
+
+With `mtls-addr` the daemon also listens there, for callers that have a certificate
+instead of a token. The five `mtls-*` settings are only valid together. Both listeners
+serve the same API, but each knows its callers in one way only: the first takes tokens
+and never certificates, the second certificates and never tokens. The second also works
+without `oidc-issuer`. No header can name a caller, so nothing that ends TLS may be in
+between.
+
+The caller is `mtls:<name>`, by the DNS SAN `<name>.<mtls-san-suffix>` of the certificate,
+in lower case. The name is one label. Other SANs and the common name don't count. The
+answer is `401` if there is no such SAN, if there are several with different names, or if
+the certificate isn't explicitly for client authentication. Without a valid certificate
+of `mtls-client-ca` there is no connection at all, so health checks there need one too.
+
+The files are read again when they change, without a restart. If they can't be used the
+daemon warns and goes on with the last ones, but it doesn't start without good ones.
+New authorities count for new connections.
 
 ## Set up
 
@@ -101,6 +124,9 @@ In Pylon, make the route and an endpoint without an address. The endpoint's `sou
 is the slot's `endpoint_source`, and its `source_ref` is the ID of the installation.
 That is only known once the installation is there: create it without the ingress, set
 `source_ref`, and roll out the release with the ingress.
+
+A `principal` is `user:<sub>`, the subject of a token, or `mtls:<name>`, the name in a
+client certificate.
 
 The grants are `starport:read`, `starport:write` and `starport:admin`, of which each
 includes the one before, and on their own `starport:run_job` for ad hoc jobs and

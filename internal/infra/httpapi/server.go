@@ -34,12 +34,25 @@ type API struct {
 	Tasks   *app.Tasks
 }
 
-// Server returns the server, to listen on addr.
+// Identify says who sent a request.
+type Identify func(*http.Request) (domain.Principal, error)
+
+// Server returns the server for callers with a token, to listen on addr.
 func (a *API) Server(addr string) *http.Server {
+	return a.server(addr, a.byToken)
+}
+
+// CertificateServer returns a server that knows callers by identify alone, and
+// takes no tokens. The caller sets its TLSConfig.
+func (a *API) CertificateServer(addr string, identify Identify) *http.Server {
+	return a.server(addr, identify)
+}
+
+func (a *API) server(addr string, identify Identify) *http.Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/health", a.health)
 	mux.HandleFunc("GET /ui/health", a.manifest)
-	a.installations(mux)
+	a.installations(mux, identify)
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { writeError(w, http.StatusNotFound, "not found") })
 	return &http.Server{
 		Addr:              addr,

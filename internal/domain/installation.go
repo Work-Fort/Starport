@@ -5,6 +5,7 @@ package domain
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -171,8 +172,26 @@ type Operation struct {
 	CreatedBy      Principal
 }
 
-// Principal is an authenticated caller, such as "user:<sub>".
+// Principal is an authenticated caller: "user:<sub>" by a token, or "mtls:<name>"
+// by a client certificate.
 type Principal string
+
+const mtlsPrefix = "mtls:"
+
+// MTLSPrincipal returns the principal of a client certificate for name, which has
+// to be one DNS label in lower case.
+func MTLSPrincipal(name string) (Principal, error) {
+	if !nameRE.MatchString(name) {
+		return "", fmt.Errorf("%w: the name of a certificate is one DNS label in lower case", ErrInvalid)
+	}
+	return Principal(mtlsPrefix + name), nil
+}
+
+// grantable reports whether a caller can have this name, as far as it is known.
+func (p Principal) grantable() bool {
+	name, mtls := strings.CutPrefix(string(p), mtlsPrefix)
+	return p != "" && (!mtls || nameRE.MatchString(name))
+}
 
 // Change asks for a change of an installation. Whether the caller may do it was
 // checked already.

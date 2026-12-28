@@ -129,7 +129,7 @@ func TestShutdown(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			ended := make(chan error, 1)
-			go func() { ended <- serve(ctx, server, l, c.timeout) }()
+			go func() { ended <- serve(ctx, []*http.Server{server}, []net.Listener{l}, c.timeout) }()
 
 			body := make(chan string, 1)
 			go func() {

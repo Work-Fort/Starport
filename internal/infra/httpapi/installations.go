@@ -26,13 +26,13 @@ type call struct {
 	id      domain.InstallationID
 }
 
-// installations serves workfort.starport.v1.
-func (a *API) installations(mux *http.ServeMux) {
+// installations serves workfort.starport.v1 to the callers that identify knows.
+func (a *API) installations(mux *http.ServeMux, identify Identify) {
 	const all = "/api/v1/projects/{project}/installations"
 	const one = all + "/{installation}"
 	handle := func(pattern string, status int, run func(call) (proto.Message, error)) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
-			who, err := a.identify(r)
+			who, err := identify(r)
 			var out proto.Message
 			if err == nil {
 				out, err = run(call{r, who, r.PathValue("project"), domain.InstallationID(r.PathValue("installation"))})
@@ -206,7 +206,8 @@ func decode(c call, in proto.Message) error {
 	return nil
 }
 
-func (a *API) identify(r *http.Request) (domain.Principal, error) {
+// byToken never looks at certificates.
+func (a *API) byToken(r *http.Request) (domain.Principal, error) {
 	if a.Tokens == nil {
 		return "", domain.ErrUnavailable // nobody can be known
 	}
@@ -230,7 +231,9 @@ func refuse(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, domain.ErrUnauthenticated):
 		set(http.StatusUnauthorized, starportv1.StarportErrorCode_STARPORT_ERROR_CODE_UNAUTHENTICATED, "Sign in with a valid token.")
-		w.Header().Set("WWW-Authenticate", "Bearer")
+		if !errors.As(err, &field) { // an error with an explanation isn't about a token
+			w.Header().Set("WWW-Authenticate", "Bearer")
+		}
 	case errors.Is(err, domain.ErrUnavailable):
 		slog.Warn("a request can't be decided", "err", err)
 		set(http.StatusServiceUnavailable, starportv1.StarportErrorCode_STARPORT_ERROR_CODE_UNAVAILABLE, "Try again later, with the same idempotency_key.")
