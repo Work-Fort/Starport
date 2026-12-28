@@ -39,18 +39,37 @@ type DatabaseSpec struct {
 	Role          string          `json:"role"`
 	Credential    SecretVersion   `json:"credential"`
 	Retention     RetentionPolicy `json:"retention"`
+	Backup        BackupPolicy    `json:"backup_policy,omitzero"`
 }
 
-// Normalize fills in the defaults and refuses what can't be. A missing retention
-// policy is RetentionRetain, and there is no other.
-func (d DatabaseSpec) Normalize() (DatabaseSpec, error) {
-	const field = "release.database"
+// BackupPolicy says when Starport makes a backup by itself. The zero value
+// means never.
+type BackupPolicy struct {
+	IntervalHours int32 `json:"interval_hours"`
+	KeepCount     int32 `json:"keep_count"`
+}
+
+// Due reports whether the policy wants a backup now. last is when the last one was
+// made, or else when the database was.
+func (p BackupPolicy) Due(last, now time.Time) bool {
+	return p.IntervalHours > 0 && !now.Before(last.Add(time.Duration(p.IntervalHours)*time.Hour))
+}
+
+func (d DatabaseSpec) withDefaults() DatabaseSpec {
 	if d.Port == 0 {
 		d.Port = DatabasePort
 	}
 	if d.Retention == "" {
 		d.Retention = RetentionRetain
 	}
+	return d
+}
+
+// Normalize fills in the defaults and refuses what can't be. A missing retention
+// policy is RetentionRetain, and there is no other.
+func (d DatabaseSpec) Normalize() (DatabaseSpec, error) {
+	const field = "release.database"
+	d = d.withDefaults()
 	if err := d.Image.Check(field + ".image"); err != nil {
 		return d, err
 	}
@@ -65,9 +84,10 @@ func (d DatabaseSpec) Normalize() (DatabaseSpec, error) {
 		{"storage_gib", d.StorageGiB > 0},
 		{"private_port", d.Port > 0 && d.Port <= 65535},
 		{"role_name", roleSyntax.MatchString(d.Role) && d.Role != "postgres" && !strings.HasPrefix(d.Role, "pg_")},
-		{"credential_ref_id", d.Credential.Ref != ""},
-		{"credential_version", d.Credential.Version != "" && d.Credential.Version != "latest"},
+		{"credential_ref_id", opaqueRE.MatchString(d.Credential.Ref)},
+		{"credential_version", opaqueRE.MatchString(d.Credential.Version) && d.Credential.Version != "latest"},
 		{"retention_policy", d.Retention == RetentionRetain},
+		{"backup_policy", d.Backup == BackupPolicy{} || d.Backup.IntervalHours > 0 && d.Backup.KeepCount > 0},
 	} {
 		if !c.ok {
 			return d, invalid(field+"."+c.field, "missing or not allowed")
@@ -195,6 +215,9 @@ type Backup struct {
 	Snapshot       string // the runtime's own ID
 	SizeBytes      int64
 	OperationID    OperationID
+	RevisionID     RevisionID // that was active
+	SchemaVersion  string     // of that revision
+	Scheduled      bool       // made by the backup policy
 	CreatedAt      time.Time
 	CompletedAt    time.Time
 }
@@ -225,13 +248,23 @@ type Task struct {
 	Version string
 	// Target is the name of the fresh drive of OperationRestore, Drive the drive
 	// itself, and Prepared says that it was checked and that nothing has it.
-	Target     string
-	Drive      string
-	Prepared   bool
-	CreatedBy  Principal
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
-	FinishedAt time.Time
+	Target         string
+	Drive          string
+	Prepared       bool
+	IdempotencyKey string
+	CreatedBy      Principal
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+	FinishedAt     time.Time
+}
+
+// Operation returns a task that has no operation of its own as one.
+func (t Task) Operation() Operation {
+	status := map[TaskState]OperationStatus{TaskPending: OperationRunning, TaskBlocked: OperationBlocked,
+		TaskSucceeded: OperationSucceeded, TaskFailed: OperationFailed}[t.State]
+	return Operation{ID: t.ID, ProjectID: t.ProjectID, InstallationID: t.InstallationID, Kind: t.Kind, Generation: t.Generation,
+		IdempotencyKey: t.IdempotencyKey, Status: status, Failure: t.Code, BackupID: t.BackupID, JobRunID: t.JobRunID,
+		CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt, CreatedBy: t.CreatedBy}
 }
 
 // TaskState is how far a task is.
@@ -260,18 +293,35 @@ type NewTask struct {
 	Version    string     // OperationRotate
 	Purpose    JobPurpose // OperationJob
 	Job        JobSpec    // OperationJob
+	Scheduled  bool       `json:",omitempty"` // OperationBackup of the backup policy
 }
 
-// Validate refuses what is wrong whatever the state of the installation.
-func (n NewTask) Validate() error {
+// CheckKey refuses a request that can't be recognized when it is repeated.
+func (n NewTask) CheckKey() error {
 	if n.IdempotencyKey == "" || len(n.IdempotencyKey) > 128 {
 		return invalid("idempotency_key", "want 1 to 128 characters")
 	}
 	if n.CreatedBy == "" {
 		return invalid("caller", "is required")
 	}
+	return nil
+}
+
+// CheckExpected refuses a missing generation.
+func (n NewTask) CheckExpected() error {
 	if n.Expected <= 0 {
 		return invalid("expected_generation", "is required")
+	}
+	return nil
+}
+
+// Validate refuses what is wrong whatever the state of the installation.
+func (n NewTask) Validate() error {
+	if err := n.CheckKey(); err != nil {
+		return err
+	}
+	if err := n.CheckExpected(); err != nil {
+		return err
 	}
 	switch n.Kind {
 	case OperationBackup:

@@ -16,21 +16,25 @@ import (
 // Permission is what a grant allows.
 type Permission string
 
-// The permissions. Admin includes write, and write includes read. None of them
-// includes PermissionRunJob, and it includes none.
+// The permissions. Admin includes write, and write includes read. The last two are
+// apart: no other includes them, and they include none.
 const (
 	PermissionRead   Permission = "starport:read"
 	PermissionWrite  Permission = "starport:write"
 	PermissionAdmin  Permission = "starport:admin"
 	PermissionRunJob Permission = "starport:run_job"
+	// PermissionPublishExternal is needed to ask for a public ingress.
+	PermissionPublishExternal Permission = "starport:publish_external"
 )
 
 var ranks = []Permission{PermissionRead, PermissionWrite, PermissionAdmin}
 
+func (p Permission) apart() bool { return p == PermissionRunJob || p == PermissionPublishExternal }
+
 // Includes reports whether p allows what other does.
 func (p Permission) Includes(other Permission) bool {
-	if p == PermissionRunJob {
-		return other == PermissionRunJob
+	if p.apart() {
+		return other == p
 	}
 	have, want := slices.Index(ranks, p), slices.Index(ranks, other)
 	return have >= 0 && want >= 0 && have >= want
@@ -69,6 +73,25 @@ type Enrollment struct {
 	NetworkCIDR string `json:"network_cidr"`
 	// Secrets are the IDs of the secrets that the installation may have.
 	Secrets []string `json:"secrets,omitempty"`
+	// RestoreCIDR is the block of a second private network, where a restored
+	// database is checked with nothing else around. A database needs it.
+	RestoreCIDR string `json:"restore_cidr,omitempty"`
+	// IngressSlots are the routes and endpoints that the installation may use.
+	IngressSlots []IngressSlot `json:"ingress_slots,omitempty"`
+	// Jobs are the images that may run as jobs. Their network is always NetworkCIDR,
+	// which is how it is written here: the network has no ID before it exists.
+	Jobs []JobApproval `json:"jobs,omitempty"`
+}
+
+// Slot returns the enrollment's slot with a name for the installation, or false.
+func (e Enrollment) Slot(name string) (IngressSlot, bool) {
+	i := slices.IndexFunc(e.IngressSlots, func(s IngressSlot) bool { return s.Name == name })
+	if i < 0 {
+		return IngressSlot{}, false
+	}
+	s := e.IngressSlots[i]
+	s.InstallationID, s.ProjectID = e.BoundTo, e.ProjectID
+	return s, true
 }
 
 // Settings say where the services are that Starport uses.
@@ -82,6 +105,15 @@ type Settings struct {
 	NexusCredential string `json:"nexus_credential"`
 	// RollbackWindowHours is how long the image of a removed component is kept.
 	RollbackWindowHours int `json:"rollback_window_hours"`
+	// PylonURL is where ingress slots are. Without it there is no ingress.
+	PylonURL string `json:"pylon_url,omitempty"`
+	// Nodes has the URL of Nexus on each node, by the node's ID.
+	Nodes map[string]string `json:"nodes,omitempty"`
+	// PeerCredential is the name of a credential with the client certificate and
+	// key, as PEM, that Pylon and the nodes know Starport by. PeerCA is one with the
+	// certificate authorities of theirs, if the system's don't do.
+	PeerCredential string `json:"peer_credential,omitempty"`
+	PeerCA         string `json:"peer_ca,omitempty"`
 }
 
 // RollbackWindow returns the window, 7 days if it isn't set.
@@ -124,9 +156,24 @@ func (o Operator) Check() error {
 		if s.RollbackWindowHours < 0 {
 			return invalid("settings.rollback_window_hours", "want 0 or more")
 		}
+		if s.PylonURL != "" {
+			if err := CheckURL(s.PylonURL); err != nil {
+				return invalid("settings.pylon_url", "%v", err)
+			}
+		}
+		for node, raw := range s.Nodes {
+			if err := CheckURL(raw); err != nil || node == "" {
+				return invalid("settings.nodes", "want an https:// URL for each node")
+			}
+		}
+		for name, credential := range map[string]string{"peer_credential": s.PeerCredential, "peer_ca": s.PeerCA} {
+			if credential != "" && !opaqueRE.MatchString(credential) {
+				return invalid("settings."+name, "want the name of a credential")
+			}
+		}
 	}
 	for i, g := range o.Grants {
-		if g.Principal == "" || g.ProjectID == "" || (g.Permission != PermissionRunJob && !slices.Contains(ranks, g.Permission)) {
+		if g.Principal == "" || g.ProjectID == "" || (!g.Permission.apart() && !slices.Contains(ranks, g.Permission)) {
 			return invalid(fmt.Sprintf("grants[%d]", i), "want a principal, a project_id and a known permission")
 		}
 	}
@@ -160,9 +207,35 @@ func (e Enrollment) check(field string) error {
 	case e.PinCredential == e.PullCredential:
 		return invalid(field+".pull_credential", "must not be the credential that writes pins")
 	}
-	block, err := netip.ParsePrefix(e.NetworkCIDR)
-	if err != nil || !block.Addr().Is4() || !block.Addr().IsPrivate() || block != block.Masked() || block.Bits() < 16 || block.Bits() > 28 {
+	if !privateBlock(e.NetworkCIDR) {
 		return invalid(field+".network_cidr", "want a private IPv4 block of /16 to /28")
+	}
+	if e.RestoreCIDR != "" && (!privateBlock(e.RestoreCIDR) || overlap(e.NetworkCIDR, e.RestoreCIDR)) {
+		return invalid(field+".restore_cidr", "want a private IPv4 block of /16 to /28 apart from network_cidr")
+	}
+	for i, s := range e.IngressSlots {
+		at := fmt.Sprintf("%s.ingress_slots[%d]", field, i)
+		s.InstallationID, s.ProjectID = "any", e.ProjectID // known once there is one
+		if !nameRE.MatchString(s.Name) {
+			return invalid(at+".name", wantName)
+		}
+		if err := s.Validate(); err != nil {
+			return invalid(at, "%v", err)
+		}
+		for _, o := range e.IngressSlots[:i] {
+			if o.Name == s.Name || o.RouteID == s.RouteID || o.EndpointID == s.EndpointID {
+				return invalid(at, "has the name, route or endpoint of another slot")
+			}
+		}
+	}
+	for i, a := range e.Jobs {
+		at := fmt.Sprintf("%s.jobs[%d]", field, i)
+		if err := a.Validate(); err != nil {
+			return invalid(at, "%v", err)
+		}
+		if a.Network != e.NetworkCIDR {
+			return invalid(at+".network", "want the network_cidr of the enrollment")
+		}
 	}
 	for _, ref := range e.Secrets {
 		if !opaqueRE.MatchString(ref) {
@@ -172,20 +245,40 @@ func (e Enrollment) check(field string) error {
 	return nil
 }
 
+func privateBlock(cidr string) bool {
+	block, err := netip.ParsePrefix(cidr)
+	return err == nil && block.Addr().Is4() && block.Addr().IsPrivate() && block == block.Masked() && block.Bits() >= 16 && block.Bits() <= 28
+}
+
+// overlap also holds for a block that can't be read.
+func overlap(one, other string) bool {
+	a, errA := netip.ParsePrefix(one)
+	b, errB := netip.ParsePrefix(other)
+	return errA != nil || errB != nil || a.Overlaps(b)
+}
+
+func (e Enrollment) blocks() []string {
+	if e.RestoreCIDR == "" {
+		return []string{e.NetworkCIDR}
+	}
+	return []string{e.NetworkCIDR, e.RestoreCIDR}
+}
+
 // Overlap says what two enrollments share that has to be apart, or returns nil.
 func (e Enrollment) Overlap(o Enrollment) error {
 	if e.ID == o.ID {
 		return nil
 	}
-	a, errA := netip.ParsePrefix(e.NetworkCIDR)
-	b, errB := netip.ParsePrefix(o.NetworkCIDR)
 	switch {
 	case strings.HasPrefix(e.PinPrefix, o.PinPrefix) || strings.HasPrefix(o.PinPrefix, e.PinPrefix):
 		return invalid("pin_prefix", "%s and %s overlap", e.ID, o.ID)
 	case e.PinCredential == o.PinCredential || e.PinCredential == o.PullCredential || e.PullCredential == o.PinCredential:
 		return invalid("pin_credential", "%s and %s share one", e.ID, o.ID)
-	case errA != nil || errB != nil || a.Overlaps(b):
-		return invalid("network_cidr", "%s and %s overlap", e.ID, o.ID)
+	}
+	for _, a := range e.blocks() {
+		if slices.ContainsFunc(o.blocks(), func(b string) bool { return overlap(a, b) }) {
+			return invalid("network_cidr", "%s and %s overlap", e.ID, o.ID)
+		}
 	}
 	return nil
 }
@@ -202,4 +295,14 @@ func CheckURL(raw string) error {
 		return nil
 	}
 	return errors.New("want https://")
+}
+
+// SharedSlot refuses a route or endpoint that another enrollment has.
+func (e Enrollment) SharedSlot(o Enrollment) error {
+	for _, s := range e.IngressSlots {
+		if e.ID != o.ID && slices.ContainsFunc(o.IngressSlots, func(t IngressSlot) bool { return t.RouteID == s.RouteID || t.EndpointID == s.EndpointID }) {
+			return invalid("ingress_slots", "%s and %s share a route or endpoint", e.ID, o.ID)
+		}
+	}
+	return nil
 }

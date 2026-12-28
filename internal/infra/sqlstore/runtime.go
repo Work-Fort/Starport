@@ -51,7 +51,11 @@ func (s *Store) Units(ctx context.Context, id domain.InstallationID) ([]domain.U
 
 // Pins implements domain.InstallationReader.
 func (s *Store) Pins(ctx context.Context, id domain.InstallationID) ([]domain.Pin, error) {
-	return all(ctx, s.reader(), scanPin, `SELECT `+pinColumns+` FROM pins WHERE installation_id = ?
+	return s.reader().pins(ctx, id)
+}
+
+func (q querier) pins(ctx context.Context, id domain.InstallationID) ([]domain.Pin, error) {
+	return all(ctx, q, scanPin, `SELECT `+pinColumns+` FROM pins WHERE installation_id = ?
 		ORDER BY subject, name, purpose, repository_id`, id)
 }
 

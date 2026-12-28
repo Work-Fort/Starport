@@ -124,6 +124,7 @@ const (
 	FailureOutcomeUnknown FailureCode = "migration_outcome_unknown"
 	FailureNotAutomatic   FailureCode = "migration_not_automatic"
 	FailureJob            FailureCode = "job_failed"
+	FailureRoute          FailureCode = "route_readback_mismatch"
 )
 
 // FailureOf returns the code for err. What it doesn't know is FailureInternal.
@@ -139,6 +140,9 @@ func FailureOf(err error) FailureCode {
 		{ErrJobFailed, FailureJob},
 		{ErrNotAutomatic, FailureNotAutomatic},
 		{ErrUnavailable, FailureUnavailable},
+		{ErrNodeExposed, FailureUnavailable},
+		{ErrRouteMismatch, FailureRoute},
+		{ErrStartupTimeout, FailureNotReady},
 	} {
 		if errors.Is(err, c.err) {
 			return c.code
@@ -159,7 +163,9 @@ type Operation struct {
 	IdempotencyKey string
 	Status         OperationStatus
 	Failure        FailureCode
-	Attempts       int // how many failed
+	Attempts       int      // how many failed
+	BackupID       BackupID // of a backup or restore
+	JobRunID       JobRunID // of an ad hoc job
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
 	CreatedBy      Principal
@@ -182,7 +188,8 @@ type Change struct {
 	EnrollmentID string
 	// Expected is the generation that the change is based on. A deploy has none.
 	Expected int64
-	Release  *Release // with a deploy or rollout
+	Release  *Release   // with a deploy or rollout
+	Revision RevisionID // with a rollback: the one to go back to
 	// Key makes the change happen once for the caller, kind and installation (or
 	// project). Repeating it returns the operation that the first one made.
 	Key string
@@ -205,6 +212,10 @@ func (c Change) Check() error {
 		}
 		if c.DisplayName == "" || len(c.DisplayName) > 200 {
 			return invalid("display_name", "want 1 to 200 characters")
+		}
+	case OperationRollback:
+		if c.Revision == "" {
+			return invalid("revision_id", "is required")
 		}
 	case OperationRollout, OperationStop, OperationStart, OperationUninstall:
 	default:

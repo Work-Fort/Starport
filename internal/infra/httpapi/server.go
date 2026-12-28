@@ -31,6 +31,7 @@ type API struct {
 	// can sign in, and it is unavailable.
 	Service *app.Service
 	Tokens  domain.TokenVerifier
+	Tasks   *app.Tasks
 }
 
 // Server returns the server, to listen on addr.

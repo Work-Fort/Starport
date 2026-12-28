@@ -32,6 +32,9 @@ var (
 		starportv1.OperationKind_OPERATION_KIND_STOP:    domain.OperationStop,
 		starportv1.OperationKind_OPERATION_KIND_START:   domain.OperationStart,
 
+		starportv1.OperationKind_OPERATION_KIND_ROLLBACK:              domain.OperationRollback,
+		starportv1.OperationKind_OPERATION_KIND_DB_BACKUP:             domain.OperationBackup,
+		starportv1.OperationKind_OPERATION_KIND_RUN_ONE_SHOT_JOB:      domain.OperationJob,
 		starportv1.OperationKind_OPERATION_KIND_UNINSTALL:             domain.OperationUninstall,
 		starportv1.OperationKind_OPERATION_KIND_DB_RESTORE:            domain.OperationRestore,
 		starportv1.OperationKind_OPERATION_KIND_DB_ROTATE_CREDENTIALS: domain.OperationRotate,
@@ -58,6 +61,44 @@ var (
 		domain.SubjectJob:       starportv1.ImagePinSubject_IMAGE_PIN_SUBJECT_JOB,
 		domain.SubjectAdHocJob:  starportv1.ImagePinSubject_IMAGE_PIN_SUBJECT_JOB,
 	}
+	visibilities = map[starportv1.ExposureVisibility]domain.Visibility{
+		starportv1.ExposureVisibility_EXPOSURE_VISIBILITY_INTERNAL_PRIVATE: domain.VisibilityInternalPrivate,
+		starportv1.ExposureVisibility_EXPOSURE_VISIBILITY_EXTERNAL_PUBLIC:  domain.VisibilityExternalPublic,
+	}
+	compatibilities = map[starportv1.MigrationCompatibility]domain.Compatibility{
+		starportv1.MigrationCompatibility_MIGRATION_COMPATIBILITY_COMPATIBLE_BACKWARD:     domain.CompatibleBackward,
+		starportv1.MigrationCompatibility_MIGRATION_COMPATIBILITY_DESTRUCTIVE_NO_ROLLBACK: domain.DestructiveNoBack,
+		starportv1.MigrationCompatibility_MIGRATION_COMPATIBILITY_MAJOR_DB_UPGRADE:        domain.MajorUpgrade,
+	}
+	purposes = map[starportv1.OneShotJobPurpose]domain.JobPurpose{
+		starportv1.OneShotJobPurpose_ONE_SHOT_JOB_PURPOSE_PRE_SWITCH_MIGRATION: domain.JobMigration,
+		starportv1.OneShotJobPurpose_ONE_SHOT_JOB_PURPOSE_AD_HOC_BOOTSTRAP:     domain.JobBootstrap,
+		starportv1.OneShotJobPurpose_ONE_SHOT_JOB_PURPOSE_AD_HOC_MAINTENANCE:   domain.JobMaintenance,
+	}
+	jobStates = map[domain.JobState]starportv1.OneShotJobState{
+		domain.JobPending:   starportv1.OneShotJobState_ONE_SHOT_JOB_STATE_PENDING,
+		domain.JobRunning:   starportv1.OneShotJobState_ONE_SHOT_JOB_STATE_RUNNING,
+		domain.JobSucceeded: starportv1.OneShotJobState_ONE_SHOT_JOB_STATE_SUCCEEDED,
+		domain.JobFailed:    starportv1.OneShotJobState_ONE_SHOT_JOB_STATE_FAILED,
+		domain.JobUnknown:   starportv1.OneShotJobState_ONE_SHOT_JOB_STATE_OUTCOME_UNKNOWN,
+	}
+	databaseStates = map[domain.DatabaseState]starportv1.DatabaseState{
+		domain.DatabaseProvisioning: starportv1.DatabaseState_DATABASE_STATE_PROVISIONING,
+		domain.DatabaseRunning:      starportv1.DatabaseState_DATABASE_STATE_RUNNING,
+		domain.DatabaseStopped:      starportv1.DatabaseState_DATABASE_STATE_STOPPED,
+		domain.DatabaseRetained:     starportv1.DatabaseState_DATABASE_STATE_RETAINED,
+	}
+	backupStates = map[domain.BackupState]starportv1.DatabaseBackupState{
+		domain.BackupRunning:   starportv1.DatabaseBackupState_DATABASE_BACKUP_STATE_RUNNING,
+		domain.BackupCompleted: starportv1.DatabaseBackupState_DATABASE_BACKUP_STATE_COMPLETED,
+		domain.BackupFailed:    starportv1.DatabaseBackupState_DATABASE_BACKUP_STATE_FAILED,
+	}
+	bindingStates = map[domain.BindingState]starportv1.IngressBindingState{
+		domain.BindingPending:     starportv1.IngressBindingState_INGRESS_BINDING_STATE_PENDING,
+		domain.BindingBound:       starportv1.IngressBindingState_INGRESS_BINDING_STATE_BOUND,
+		domain.BindingMismatch:    starportv1.IngressBindingState_INGRESS_BINDING_STATE_MISMATCH,
+		domain.BindingUnavailable: starportv1.IngressBindingState_INGRESS_BINDING_STATE_UNAVAILABLE,
+	}
 	// failures say why an operation is blocked or failed, in general terms.
 	failures = map[domain.FailureCode]*starportv1.StarportError{
 		domain.FailureDenied: {Code: starportv1.StarportErrorCode_STARPORT_ERROR_CODE_PERMISSION_DENIED,
@@ -78,6 +119,8 @@ var (
 			Message: "Starport doesn't run such a migration or upgrade."},
 		domain.FailureJob: {Code: starportv1.StarportErrorCode_STARPORT_ERROR_CODE_JOB_FAILED,
 			Message: "The job failed."},
+		domain.FailureRoute: {Code: starportv1.StarportErrorCode_STARPORT_ERROR_CODE_ROUTE_READBACK_MISMATCH,
+			Message: "Pylon's route or endpoint isn't as approved. An operator has to look at it."},
 		domain.FailureInternal: {Code: starportv1.StarportErrorCode_STARPORT_ERROR_CODE_INTERNAL, Message: "Internal error."},
 	}
 )
@@ -95,33 +138,35 @@ func fromImage(r *starportv1.ImageRef) domain.ImageRef {
 	return domain.ImageRef{Repository: r.GetFactoryRepositoryId(), Digest: r.GetDigest()}
 }
 
-// fromRelease reads a release. What Starport can't do yet is refused: dropping it
-// would run something else than was asked for.
-func fromRelease(in *starportv1.ReleaseSpec) (*domain.Release, error) {
+// fromRelease reads a release. The domain refuses what is missing or wrong in it.
+func fromRelease(in *starportv1.ReleaseSpec) *domain.Release {
 	if in == nil {
-		return nil, nil
+		return nil
 	}
-	for _, f := range []struct {
-		name string
-		set  bool
-	}{
-		{"database", in.GetDatabase() != nil},
-		{"ingress", len(in.GetIngress()) > 0},
-		{"pre_switch_job", in.GetPreSwitchJob() != nil},
-		{"migration_compatibility", in.GetMigrationCompatibility() != 0},
-		{"schema_version", in.GetSchemaVersion() != ""},
-	} {
-		if f.set {
-			return nil, &domain.FieldError{Field: "release." + f.name, Problem: "isn't supported yet", Kind: domain.ErrInvalid}
-		}
-	}
-	out := &domain.Release{}
+	out := &domain.Release{Migration: fromJob(in.GetPreSwitchJob()), Compatibility: compatibilities[in.GetMigrationCompatibility()], SchemaVersion: in.GetSchemaVersion()}
 	if s := in.GetCatalogSource(); s != nil {
 		out.Catalog = &domain.Catalog{ID: s.GetCatalogId(), Entry: s.GetEntryId(), Version: s.GetEntryVersion(), Digest: s.GetEntryDigest()}
 	}
+	if d := in.GetDatabase(); d != nil {
+		out.Database = &domain.DatabaseSpec{EngineVersion: d.GetEngineVersion(), Image: fromImage(d.GetImage()), StorageGiB: d.GetStorageGib(),
+			Resources: fromResources(d.GetResources()), Port: d.GetPrivatePort(), Role: d.GetRoleName(),
+			Credential: domain.SecretVersion{Ref: d.GetCredentialRefId(), Version: d.GetCredentialVersion()}, Retention: domain.RetentionRetain}
+		if p := d.GetBackupPolicy(); p != nil {
+			// An empty policy is none, but it was asked for: the domain refuses this one.
+			out.Database.Backup = domain.BackupPolicy{IntervalHours: p.GetIntervalHours(), KeepCount: p.GetKeepCount()}
+			if out.Database.Backup == (domain.BackupPolicy{}) {
+				out.Database.Backup.KeepCount = -1
+			}
+		}
+	}
+	for _, i := range in.GetIngress() {
+		out.Ingress = append(out.Ingress, domain.IngressIntent{Slot: i.GetIngressSlot(), Component: i.GetFrontComponent(), Port: i.GetFrontPort(),
+			Visibility: visibilities[i.GetVisibility()], AppNativeAuth: i.GetAppNativeAuth(), ForwardAuthorization: i.GetForwardAuthorization(),
+			PreserveHost: i.GetPreserveHost(), RequireProtectedHop: i.GetRequireProtectedUpstreamHop()})
+	}
 	for _, c := range in.GetComponents() {
 		to := domain.Component{Name: c.GetName(), Role: roles[c.GetRole()], Image: fromImage(c.GetImage()), Cores: c.GetResources().GetCores(),
-			MemoryMiB: c.GetResources().GetMemoryMib(), Env: c.GetEnv(), DrainSec: c.GetDrainTimeoutSec()}
+			MemoryMiB: c.GetResources().GetMemoryMib(), Env: c.GetEnv(), DrainSec: c.GetDrainTimeoutSec(), SecretFiles: fromFiles(c.GetSecretFiles())}
 		for _, p := range c.GetPorts() {
 			to.Ports = append(to.Ports, domain.Port{Name: p.GetName(), Port: p.GetPort(), Protocol: protocols[p.GetProtocol()], Publishable: p.GetPublishable()})
 		}
@@ -129,13 +174,102 @@ func fromRelease(in *starportv1.ReleaseSpec) (*domain.Release, error) {
 			to.Readiness = &domain.Readiness{Port: r.GetPortName(), Path: r.GetPath(), IntervalSec: r.GetIntervalSec(),
 				TimeoutSec: r.GetTimeoutSec(), StartupTimeoutSec: r.GetStartupTimeoutSec()}
 		}
-		for _, f := range c.GetSecretFiles() {
-			to.SecretFiles = append(to.SecretFiles, domain.SecretFile{Filename: f.GetFilename(), Ref: f.GetRefId(), Version: f.GetVersion(),
-				Mode: f.GetMode(), UID: f.GetUid(), GID: f.GetGid()})
-		}
 		out.Components = append(out.Components, to)
 	}
-	return out, nil
+	return out
+}
+
+func fromResources(r *starportv1.ResourceLimits) domain.Resources {
+	return domain.Resources{Cores: r.GetCores(), MemoryMiB: r.GetMemoryMib()}
+}
+
+func fromFiles(in []*starportv1.SecretFileRef) (out []domain.SecretFile) {
+	for _, f := range in {
+		out = append(out, domain.SecretFile{Filename: f.GetFilename(), Ref: f.GetRefId(), Version: f.GetVersion(),
+			Mode: f.GetMode(), UID: f.GetUid(), GID: f.GetGid()})
+	}
+	return out
+}
+
+func fromJob(j *starportv1.OneShotJobSpec) *domain.JobSpec {
+	if j == nil {
+		return nil
+	}
+	return &domain.JobSpec{Name: j.GetName(), Image: fromImage(j.GetImage()), Resources: fromResources(j.GetResources()), Env: j.GetEnv(),
+		SecretFiles: fromFiles(j.GetSecretFiles()), MaxDurationSec: j.GetMaxDurationSec()}
+}
+
+func toResources(r domain.Resources) *starportv1.ResourceLimits {
+	return &starportv1.ResourceLimits{Cores: r.Cores, MemoryMib: r.MemoryMiB}
+}
+
+func toFiles(files []domain.SecretFile) (out []*starportv1.SecretFileRef) {
+	for _, f := range files {
+		out = append(out, &starportv1.SecretFileRef{Filename: f.Filename, RefId: f.Ref, Version: f.Version, Mode: f.Mode, Uid: f.UID, Gid: f.GID})
+	}
+	return out
+}
+
+func toJob(j domain.JobSpec) *starportv1.OneShotJobSpec {
+	return &starportv1.OneShotJobSpec{Name: j.Name, Image: toImage(j.Image), Resources: toResources(j.Resources), Env: j.Env,
+		SecretFiles: toFiles(j.SecretFiles), MaxDurationSec: j.MaxDurationSec}
+}
+
+func toPolicy(p domain.BackupPolicy) *starportv1.DatabaseBackupPolicy {
+	if p == (domain.BackupPolicy{}) {
+		return nil
+	}
+	return &starportv1.DatabaseBackupPolicy{IntervalHours: p.IntervalHours, KeepCount: p.KeepCount}
+}
+
+func toJobRun(r domain.JobRun) *starportv1.OneShotJobRun {
+	out := &starportv1.OneShotJobRun{JobRunId: string(r.ID), InstallationId: string(r.InstallationID), ProjectId: r.ProjectID,
+		Purpose: keyOf(purposes, r.Purpose), OperationId: string(r.OperationID), Spec: toJob(r.Spec), Generation: r.Generation,
+		State: jobStates[r.State], ExitCode: r.ExitCode, Error: failures[r.Code], CreatedAt: toTime(r.CreatedAt),
+		StartedAt: toTime(r.StartedAt), FinishedAt: toTime(r.FinishedAt)}
+	if r.CreatedBy != "" {
+		out.CreatedBy = toActor(r.CreatedBy)
+	}
+	if m := r.Migration; m != (domain.MigrationBinding{}) {
+		out.Migration = &starportv1.MigrationBinding{RolloutOperationId: string(m.RolloutID), TargetRevisionId: string(m.RevisionID), DatabaseId: string(m.DatabaseID)}
+	}
+	return out
+}
+
+func toBackup(b domain.Backup) *starportv1.DatabaseBackup {
+	out := &starportv1.DatabaseBackup{BackupId: string(b.ID), DatabaseId: string(b.DatabaseID), InstallationId: string(b.InstallationID),
+		ProjectId: b.ProjectID, State: backupStates[b.State], EngineVersion: b.EngineVersion, RevisionId: string(b.RevisionID),
+		SchemaVersion: b.SchemaVersion, SizeBytes: b.SizeBytes, CreatedAt: toTime(b.CreatedAt), CompletedAt: toTime(b.CompletedAt)}
+	if !b.Scheduled {
+		out.OperationId = string(b.OperationID)
+	}
+	return out
+}
+
+func toDatabase(s app.Status) *starportv1.ManagedDatabase {
+	d := s.Database
+	if d == nil {
+		return nil
+	}
+	state := databaseStates[d.State]
+	if s.Task != nil && s.Task.Kind == domain.OperationRestore {
+		state = starportv1.DatabaseState_DATABASE_STATE_RESTORING
+	}
+	return &starportv1.ManagedDatabase{DatabaseId: string(d.ID), InstallationId: string(d.InstallationID), State: state,
+		EngineVersion: d.Spec.EngineVersion, Image: toImage(d.Spec.Image), DriveRef: d.Drive, StorageGib: d.Spec.StorageGiB,
+		Resources: toResources(d.Spec.Resources), PrivatePort: d.Spec.Port, RoleName: d.Spec.Role, CredentialRefId: d.Spec.Credential.Ref,
+		CredentialVersion: d.Spec.Credential.Version, BackupPolicy: toPolicy(d.Spec.Backup),
+		RetentionPolicy: starportv1.DatabaseRetentionPolicy_DATABASE_RETENTION_POLICY_RETAIN,
+		LastBackupAt:    toTime(d.LastBackupAt), RetainedDriveRefs: d.RetainedDrives}
+}
+
+func toBinding(b domain.IngressBinding) *starportv1.IngressBinding {
+	return &starportv1.IngressBinding{IngressSlot: b.Intent.Slot, FrontComponent: b.Intent.Component, FrontPort: b.Intent.Port,
+		Visibility: keyOf(visibilities, b.Intent.Visibility), State: bindingStates[b.State], PylonRouteId: b.RouteID, PylonEndpointId: b.EndpointID,
+		Host: b.Host, PylonRouteRevision: b.RouteRevision, PylonEndpointRevision: b.EndpointRevision, RevisionId: b.RevisionID,
+		ForwardAuthorizationVerified: b.Verified.ForwardAuthorization, PreserveHostVerified: b.Verified.PreserveHost,
+		ProtectedHopVerified: b.Verified.ProtectedHop, PrivateListenerVerified: b.Verified.PrivateListener,
+		AccessPolicyVerified: b.Verified.AccessPolicy, VerifiedAt: toTime(b.VerifiedAt)}
 }
 
 func toTime(t time.Time) *timestamppb.Timestamp {
@@ -153,7 +287,7 @@ func toActor(p domain.Principal) *commonv1.ActorRef {
 func toOperation(o domain.Operation) *starportv1.Operation {
 	out := &starportv1.Operation{OperationId: string(o.ID), ProjectId: o.ProjectID, InstallationId: string(o.InstallationID),
 		Kind: keyOf(kinds, o.Kind), Generation: o.Generation, TargetRevisionId: string(o.Revision), IdempotencyKey: o.IdempotencyKey,
-		State: states[o.Status], CreatedAt: toTime(o.CreatedAt), UpdatedAt: toTime(o.UpdatedAt), CreatedBy: toActor(o.CreatedBy)}
+		State: states[o.Status], BackupId: string(o.BackupID), JobRunId: string(o.JobRunID), CreatedAt: toTime(o.CreatedAt), UpdatedAt: toTime(o.UpdatedAt), CreatedBy: toActor(o.CreatedBy)}
 	if !o.Status.Open() {
 		out.FinishedAt = toTime(o.UpdatedAt)
 	}
@@ -182,11 +316,23 @@ func toRevision(r domain.Revision) *starportv1.ReleaseRevision {
 			to.Readiness = &starportv1.ReadinessProbe{PortName: p.Port, Path: p.Path, IntervalSec: p.IntervalSec, TimeoutSec: p.TimeoutSec,
 				StartupTimeoutSec: p.StartupTimeoutSec}
 		}
-		for _, f := range c.SecretFiles {
-			to.SecretFiles = append(to.SecretFiles, &starportv1.SecretFileRef{Filename: f.Filename, RefId: f.Ref, Version: f.Version,
-				Mode: f.Mode, Uid: f.UID, Gid: f.GID})
-		}
+		to.SecretFiles = toFiles(c.SecretFiles)
 		out.Components = append(out.Components, to)
+	}
+	out.SchemaVersion, out.MigrationCompatibility = r.Release.SchemaVersion, keyOf(compatibilities, r.Release.Compatibility)
+	if j := r.Release.Migration; j != nil {
+		out.PreSwitchJob = toJob(*j)
+	}
+	if d := r.Release.Database; d != nil {
+		out.Database = &starportv1.DatabaseRevisionSpec{EngineVersion: d.EngineVersion, Image: toImage(d.Image), StorageGib: d.StorageGiB,
+			Resources: toResources(d.Resources), PrivatePort: d.Port, RoleName: d.Role, CredentialRefId: d.Credential.Ref,
+			CredentialVersion: d.Credential.Version, BackupPolicy: toPolicy(d.Backup),
+			RetentionPolicy: starportv1.DatabaseRetentionPolicy_DATABASE_RETENTION_POLICY_RETAIN}
+	}
+	for _, i := range r.Release.Ingress {
+		out.Ingress = append(out.Ingress, &starportv1.IngressIntent{IngressSlot: i.Slot, FrontComponent: i.Component, FrontPort: i.Port,
+			Visibility: keyOf(visibilities, i.Visibility), AppNativeAuth: i.AppNativeAuth, ForwardAuthorization: i.ForwardAuthorization,
+			PreserveHost: i.PreserveHost, RequireProtectedUpstreamHop: i.RequireProtectedHop})
 	}
 	return out
 }
@@ -227,6 +373,7 @@ func toInstallation(s app.Status) *starportv1.Installation {
 		LifecycleState: lifecycle(s), DesiredState: toDesired(i.Desired), Generation: i.Generation, ActiveRevisionId: string(i.ActiveRevision),
 		LastHealthyRevisionId: string(i.ActiveRevision), NetworkRef: i.Observed.ResourceID,
 		CreatedAt: toTime(i.CreatedAt), UpdatedAt: toTime(i.UpdatedAt), UninstalledAt: toTime(i.UninstalledAt), CreatedBy: toActor(i.CreatedBy), UpdatedBy: toActor(i.UpdatedBy)}
+	out.UninstallRequested, out.ManagedDatabase, out.Ingress = i.UninstallRequested, toDatabase(s), each(s.Bindings, toBinding)
 	if s.Open != nil && s.Open.Revision != i.ActiveRevision {
 		out.PendingRevisionId = string(s.Open.Revision)
 	}
@@ -237,6 +384,10 @@ func toStatus(s app.Status) *starportv1.InstallationStatus {
 	i := s.Installation
 	out := &starportv1.InstallationStatus{InstallationId: string(i.ID), ProjectId: i.ProjectID, Generation: i.Generation,
 		ObservedGeneration: i.Observed.Generation, LifecycleState: lifecycle(s), DesiredState: toDesired(i.Desired)}
+	out.Database, out.Ingress = toDatabase(s), each(s.Bindings, toBinding)
+	if s.Task != nil {
+		out.CurrentOperationId = string(s.Task.ID)
+	}
 	if s.Open != nil {
 		out.CurrentOperationId = string(s.Open.ID)
 	}

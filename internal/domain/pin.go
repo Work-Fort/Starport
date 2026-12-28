@@ -73,15 +73,22 @@ func (r Release) images(purpose PinPurpose) []Pin {
 		pins = append(pins, Pin{Subject: SubjectComponent, Name: c.Name, Purpose: purpose, Image: c.Image})
 	}
 	if r.Database != nil {
-		pins = append(pins, Pin{Subject: SubjectDatabase, Purpose: purpose, Image: *r.Database})
+		pins = append(pins, Pin{Subject: SubjectDatabase, Purpose: purpose, Image: r.Database.Image})
 	}
-	for name, image := range r.Jobs {
-		pins = append(pins, Pin{Subject: SubjectJob, Name: name, Purpose: purpose, Image: image})
+	if r.Migration != nil {
+		pins = append(pins, Pin{Subject: SubjectJob, Name: r.Migration.Name, Purpose: purpose, Image: r.Migration.Image})
 	}
 	slices.SortStableFunc(pins, func(a, b Pin) int {
 		return cmp.Or(cmp.Compare(a.Subject, b.Subject), cmp.Compare(a.Name, b.Name))
 	})
 	return pins
+}
+
+// Held reports whether held keeps every image of the release, for any purpose.
+func (r Release) Held(held []Pin) bool {
+	return !slices.ContainsFunc(r.images(PinDeployed), func(p Pin) bool {
+		return !slices.ContainsFunc(held, func(h Pin) bool { return h.Image == p.Image })
+	})
 }
 
 // PinPlan is what has to change in Factory, in this order: keep everything, and

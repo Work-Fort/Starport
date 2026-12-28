@@ -22,6 +22,9 @@ type Authority interface {
 	Permissions(ctx context.Context, who Principal, project string, id InstallationID) ([]Permission, error)
 	// MayUseSecret reports whether who may give the secret to an installation.
 	MayUseSecret(ctx context.Context, who Principal, ref string) (bool, error)
+	// Grants returns all permissions in a project by installation. Those on the
+	// whole project are under "".
+	Grants(ctx context.Context, who Principal, project string) (map[InstallationID][]Permission, error)
 }
 
 // EnrollmentReader reads what operators allow.
@@ -48,7 +51,32 @@ type InstallationStore interface {
 	// is new. It fails with ErrIdempotencyMismatch if that was another request.
 	Replay(ctx context.Context, c Change) (Operation, error)
 	InstallationReader
+	// Operation also returns a Task without an operation of its own as one.
 	Operation(ctx context.Context, id OperationID) (Operation, error)
+	Database(ctx context.Context, id InstallationID) (Database, error)
+	// OpenTask returns the task that hasn't ended, or ErrNotFound.
+	OpenTask(ctx context.Context, id InstallationID) (Task, error)
+	JobRun(ctx context.Context, id JobRunID) (JobRun, error)
+	Bindings(ctx context.Context, id InstallationID) ([]IngressBinding, error)
+	Lists
+}
+
+// Lists returns pages of up to limit entries that come after a cursor. The zero
+// Cursor is the start.
+type Lists interface {
+	// Installations are by slug. ids narrows them down if it isn't nil.
+	Installations(ctx context.Context, project string, ids []InstallationID, uninstalled bool, after Cursor, limit int) ([]Installation, error)
+	// The others start with the newest.
+	Revisions(ctx context.Context, id InstallationID, after Cursor, limit int) ([]Revision, error)
+	Operations(ctx context.Context, id InstallationID, after Cursor, limit int) ([]Operation, error)
+	Backups(ctx context.Context, id InstallationID, after Cursor, limit int) ([]Backup, error)
+	JobRuns(ctx context.Context, id InstallationID, after Cursor, limit int) ([]JobRun, error)
+}
+
+// Cursor is the place of an entry in a list.
+type Cursor struct {
+	Number int64  `json:"n,omitempty"`
+	Text   string `json:"t,omitempty"`
 }
 
 // InstallationReader reads installations and what belongs to them.
@@ -95,6 +123,9 @@ type RuntimeStore interface {
 	InstallationReader
 	EnrollmentReader
 	SettingsReader
+	Database(ctx context.Context, id InstallationID) (Database, error)
+	EnsureDatabase(ctx context.Context, n NewDatabase) (Database, error)
+	SlotsInUse(ctx context.Context, id InstallationID) ([]string, error)
 	// CheckOpen fails with ErrStale if the operation has ended.
 	CheckOpen(ctx context.Context, id OperationID) error
 	// AddUnit records a unit, unless it is there, for an operation that must be
@@ -183,6 +214,13 @@ type IngressStore interface {
 	// installation is at another generation, or if b is bound while a write may
 	// still change the endpoint.
 	RecordBinding(ctx context.Context, b IngressBinding, t IngressTarget) error
+	// SlotsInUse returns the names of the slots whose endpoint may lead to the
+	// installation, as far as Starport did it.
+	SlotsInUse(ctx context.Context, id InstallationID) ([]string, error)
+	// ReleaseIngress forgets targets, writes and binding of a slot. The endpoint was
+	// read at revision and leads to none of them. It fails with ErrStale if the
+	// installation is at another generation or a write may still change that.
+	ReleaseIngress(ctx context.Context, id InstallationID, generation int64, slot string, revision int64) error
 }
 
 // SlotApprover sets up ingress slots. It is for operators, never for requests.
@@ -274,6 +312,11 @@ type TaskStore interface {
 	SwitchDrive(ctx context.Context, id OperationID) error
 	// StageCredential has the next instance set the version of a rotation.
 	StageCredential(ctx context.Context, id OperationID) error
+
+	// Surplus marks the oldest completed backups of the policy beyond keep as failed,
+	// and returns all whose snapshot has yet to be removed. ForgetBackup ends that.
+	Surplus(ctx context.Context, id InstallationID, keep int) ([]Backup, error)
+	ForgetBackup(ctx context.Context, id BackupID) error
 }
 
 // JobStore keeps the runs of jobs.
@@ -345,6 +388,8 @@ type DatabaseRuntime interface {
 	Fence(ctx context.Context, key string, epoch int64, drive string) error
 	// Snapshot copies a drive as it is at one moment. name is its identity.
 	Snapshot(ctx context.Context, drive, name string) (Snapshot, error)
+	// DeleteSnapshot removes one, if it is there.
+	DeleteSnapshot(ctx context.Context, id string) error
 	// Restore makes a fresh drive of a snapshot of the drive source.
 	Restore(ctx context.Context, snapshot, source string, d Drive) (string, error)
 }

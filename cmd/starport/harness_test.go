@@ -119,7 +119,8 @@ func (s *service) open() {
 	s.store, s.authority = store, &authority{Store: store}
 	deployer := app.NewDeployer(store, factory.New(store, secrets), nexus.New(store, secrets), secrets, func() time.Time { return s.clock })
 	s.Reconciler = app.NewReconciler(store, store, deployer)
-	s.handler = (&httpapi.API{Health: app.NewHealth(store), Service: app.NewService(s.authority, store, store), Tokens: tokens{}}).Server("").Handler
+	service := app.NewService(s.authority, store, store)
+	s.handler = (&httpapi.API{Health: app.NewHealth(store), Service: service, Tasks: app.NewTasks(service, store), Tokens: tokens{}}).Server("").Handler
 }
 
 func (s *service) restart() {

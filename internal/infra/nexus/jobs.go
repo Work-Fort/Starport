@@ -78,7 +78,7 @@ func (j Jobs) Start(ctx context.Context, r domain.JobRun, image string, files []
 		StopGraceSec:         jobStopGraceSec,
 		RestartPolicy:        "none",
 		SecretFilesOnRestart: "drop",
-		Env:                  r.Spec.Env,
+		Env:                  environment(r.Spec.Env, nil, r.Database),
 		SecretFiles:          secrets,
 		IdempotencyKey:       "job:" + id,
 	}, &made)

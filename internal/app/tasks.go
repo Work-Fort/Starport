@@ -4,6 +4,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -27,6 +28,8 @@ type TaskStores interface {
 	domain.JobStore
 	domain.PinStore
 	domain.Approvals
+	// CheckOpen fails with ErrStale if the operation has ended.
+	CheckOpen(ctx context.Context, id domain.OperationID) error
 }
 
 // NewTasks returns Tasks that keeps its state in store. service says who may do what.
@@ -47,6 +50,25 @@ func permission(kind domain.OperationKind) (domain.Permission, error) {
 	return "", &domain.FieldError{Field: "kind", Problem: "unknown", Kind: domain.ErrInvalid}
 }
 
+// MayRequest checks whether caller may ask for a kind of task. Callers use it before
+// they read a request; Request checks it again.
+func (t *Tasks) MayRequest(ctx context.Context, caller domain.Principal, project string, id domain.InstallationID, kind domain.OperationKind) error {
+	wanted, err := permission(kind)
+	if err != nil {
+		return err
+	}
+	if err := t.service.authorize(ctx, caller, project, id, wanted); err != nil {
+		return err
+	}
+	_, err = t.service.installation(ctx, project, id)
+	return err
+}
+
+// Operation returns t as callers see it.
+func (t *Tasks) Operation(ctx context.Context, task domain.Task) (domain.Operation, error) {
+	return t.service.store.Operation(ctx, task.ID)
+}
+
 // Request records what caller asks for, below project. Access and approvals are
 // checked first, for a replay too, and a refusal stores nothing.
 func (t *Tasks) Request(ctx context.Context, caller domain.Principal, project string, n domain.NewTask) (domain.Task, error) {
@@ -62,14 +84,16 @@ func (t *Tasks) Request(ctx context.Context, caller domain.Principal, project st
 	if err != nil {
 		return domain.Task{}, err
 	}
-	if err := n.Validate(); err != nil {
+	if err := n.CheckKey(); err != nil {
 		return domain.Task{}, err
 	}
-	if n.Kind == domain.OperationJob {
-		d, err := t.store.Database(ctx, i.ID)
-		if err != nil {
-			return domain.Task{}, err
-		}
+	d, err := t.store.Database(ctx, i.ID)
+	if err != nil && !errors.Is(err, domain.ErrNotFound) {
+		return domain.Task{}, err
+	}
+	// Without a database or a purpose the store refuses it, after it has looked for
+	// the key and the generation.
+	if n.Kind == domain.OperationJob && err == nil && n.Purpose.AdHoc() {
 		if _, err := approved(ctx, t.store, i, n.Purpose, d.Network, n.Job, "job"); err != nil {
 			return domain.Task{}, err
 		}

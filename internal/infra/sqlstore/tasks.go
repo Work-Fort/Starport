@@ -13,14 +13,15 @@ import (
 
 const (
 	taskColumns = `id, installation_id, project_id, kind, generation, state, code, backup_id, job_run_id, version, target, drive,
-		prepared <> 0, created_by, created_at, updated_at, finished_at`
-	backupColumns = `id, database_id, installation_id, project_id, state, engine_version, drive, snapshot, size_bytes, operation_id, created_at, completed_at`
+		prepared <> 0, idempotency_key, created_by, created_at, updated_at, finished_at`
+	backupColumns = `id, database_id, installation_id, project_id, state, engine_version, drive, snapshot, size_bytes, operation_id, created_at, completed_at,
+		revision_id, schema_version, scheduled <> 0`
 )
 
 func scanTask(scan func(...any) error) (t domain.Task, err error) {
 	var created, updated, finished int64
 	err = scan(&t.ID, &t.InstallationID, &t.ProjectID, &t.Kind, &t.Generation, &t.State, &t.Code, &t.BackupID, &t.JobRunID, &t.Version,
-		&t.Target, &t.Drive, &t.Prepared, &t.CreatedBy, &created, &updated, &finished)
+		&t.Target, &t.Drive, &t.Prepared, &t.IdempotencyKey, &t.CreatedBy, &created, &updated, &finished)
 	t.CreatedAt, t.UpdatedAt, t.FinishedAt = at(created), at(updated), since(finished)
 	return t, notFound(err)
 }
@@ -28,7 +29,7 @@ func scanTask(scan func(...any) error) (t domain.Task, err error) {
 func scanBackup(scan func(...any) error) (b domain.Backup, err error) {
 	var created, completed int64
 	err = scan(&b.ID, &b.DatabaseID, &b.InstallationID, &b.ProjectID, &b.State, &b.EngineVersion, &b.Drive, &b.Snapshot, &b.SizeBytes,
-		&b.OperationID, &created, &completed)
+		&b.OperationID, &created, &completed, &b.RevisionID, &b.SchemaVersion, &b.Scheduled)
 	b.CreatedAt, b.CompletedAt = at(created), since(completed)
 	return b, notFound(err)
 }
@@ -84,7 +85,7 @@ func (s *Store) OpenTasks(ctx context.Context, limit int) ([]domain.Task, error)
 
 // CreateTask implements domain.TaskStore.
 func (s *Store) CreateTask(ctx context.Context, n domain.NewTask) (t domain.Task, err error) {
-	if err := n.Validate(); err != nil {
+	if err := n.CheckKey(); err != nil {
 		return t, err
 	}
 	request, err := json.Marshal(n)
@@ -100,7 +101,15 @@ func (s *Store) CreateTask(ctx context.Context, n domain.NewTask) (t domain.Task
 		if err != nil {
 			return err
 		}
+		if !i.UninstallRequested {
+			if err := n.CheckExpected(); err != nil {
+				return err
+			}
+		}
 		if err := changeable(i, n.Expected); err != nil {
+			return err
+		}
+		if err := n.Validate(); err != nil {
 			return err
 		}
 		if err := q.noTask(ctx, i.ID); err != nil {
@@ -113,6 +122,9 @@ func (s *Store) CreateTask(ctx context.Context, n domain.NewTask) (t domain.Task
 			return err
 		}
 		d, err := q.database(ctx, `installation_id = ?`, i.ID)
+		if errors.Is(err, domain.ErrNotFound) {
+			return &domain.FieldError{Problem: "the installation has no database yet", Kind: domain.ErrInvalid}
+		}
 		if err != nil {
 			return err
 		}
@@ -122,7 +134,7 @@ func (s *Store) CreateTask(ctx context.Context, n domain.NewTask) (t domain.Task
 			Generation: i.Generation, CreatedBy: n.CreatedBy}
 		switch n.Kind {
 		case domain.OperationBackup:
-			err = q.addBackup(ctx, &t, d, ms)
+			err = q.addBackup(ctx, &t, i, d, n.Scheduled, ms)
 		case domain.OperationRestore:
 			err = q.addRestore(ctx, &t, d, n)
 		case domain.OperationRotate:
@@ -158,10 +170,10 @@ func (s *Store) CreateTask(ctx context.Context, n domain.NewTask) (t domain.Task
 }
 
 // raise moves the installation to the generation of t, and records the operation
-// that brings the components there once t has ended. With a rotation they get a
+// with the same ID that brings the components there once t has ended. With a rotation they get a
 // revision with the new version of the password.
 func (q querier) raise(ctx context.Context, i domain.Installation, d domain.Database, t domain.Task, n domain.NewTask, ms int64) error {
-	o := domain.Operation{ID: domain.OperationID(newID("spo")), ProjectID: i.ProjectID, InstallationID: i.ID, Kind: t.Kind, Generation: t.Generation,
+	o := domain.Operation{ID: t.ID, ProjectID: i.ProjectID, InstallationID: i.ID, Kind: t.Kind, Generation: t.Generation,
 		Desired: i.Desired, IdempotencyKey: n.IdempotencyKey, Status: domain.OperationPending, CreatedAt: at(ms), UpdatedAt: at(ms), CreatedBy: t.CreatedBy}
 	if i.Desired == domain.DesiredRunning {
 		if i.ActiveRevision == "" {
@@ -186,13 +198,25 @@ func (q querier) raise(ctx context.Context, i domain.Installation, d domain.Data
 	return q.addOperation(ctx, o)
 }
 
-func (q querier) addBackup(ctx context.Context, t *domain.Task, d domain.Database, ms int64) error {
+func (q querier) addBackup(ctx context.Context, t *domain.Task, i domain.Installation, d domain.Database, scheduled bool, ms int64) error {
 	if d.Ready == 0 || d.Drive == "" {
 		return fmt.Errorf("the database was never ready: %w", domain.ErrNotReady)
 	}
+	schema, origin := "", 0
+	if i.ActiveRevision != "" {
+		r, err := q.revision(ctx, i.ActiveRevision)
+		if err != nil {
+			return err
+		}
+		schema = r.Release.SchemaVersion
+	}
+	if scheduled {
+		origin = 1
+	}
 	t.BackupID = domain.BackupID(newID("spb"))
-	return q.exec(ctx, `INSERT INTO backups (id, database_id, installation_id, project_id, state, engine_version, drive, operation_id, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, t.BackupID, d.ID, d.InstallationID, d.ProjectID, domain.BackupRunning, d.Spec.EngineVersion, d.Drive, t.ID, ms)
+	return q.exec(ctx, `INSERT INTO backups (id, database_id, installation_id, project_id, state, engine_version, drive, operation_id, created_at,
+		revision_id, schema_version, scheduled) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, t.BackupID, d.ID, d.InstallationID, d.ProjectID,
+		domain.BackupRunning, d.Spec.EngineVersion, d.Drive, t.ID, ms, i.ActiveRevision, schema, origin)
 }
 
 func (q querier) addRestore(ctx context.Context, t *domain.Task, d domain.Database, n domain.NewTask) error {
@@ -241,6 +265,13 @@ func (s *Store) EndTask(ctx context.Context, id domain.OperationID, state domain
 		}
 		if t.Kind == domain.OperationBackup {
 			if err := q.exec(ctx, `UPDATE backups SET state = ? WHERE id = ? AND state = ?`, domain.BackupFailed, t.BackupID, domain.BackupRunning); err != nil {
+				return err
+			}
+		}
+		if state == domain.TaskFailed {
+			// Its operation, if it has one, waits for it and must not go on.
+			if err := q.exec(ctx, `UPDATE operations SET status = ?, failure = ?, updated_at = ? WHERE id = ? AND status IN `+openStatuses,
+				domain.OperationFailed, code, now(), id); err != nil {
 				return err
 			}
 		}

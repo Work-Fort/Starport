@@ -427,6 +427,15 @@ func (r Databases) fence(ctx context.Context, key string, epoch int64, drive str
 	return nil
 }
 
+// DeleteSnapshot implements domain.DatabaseRuntime.
+func (r Databases) DeleteSnapshot(ctx context.Context, id string) error {
+	err := r.c.call(ctx, http.MethodDelete, path("drive-snapshots", id), nil, nil)
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil
+	}
+	return err
+}
+
 // Snapshot implements domain.DatabaseRuntime.
 func (r Databases) Snapshot(ctx context.Context, drive, key string) (domain.Snapshot, error) {
 	want := name("sp-bak", key)

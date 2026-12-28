@@ -28,10 +28,10 @@ func names(pins []Pin) (out []string) {
 
 func TestPlanPins(t *testing.T) {
 	ends := time.Now()
-	db, job := image("pg", "d"), image("job", "e")
+	db, job := DatabaseSpec{Image: image("pg", "d")}, JobSpec{Name: "migrate", Image: image("job", "e")}
 	withDB := releaseOf(map[string]ImageRef{"web": image("w", "a")})
-	withDB.Database, withDB.Jobs = &db, map[string]ImageRef{"migrate": job}
-	newDB := image("pg", "f")
+	withDB.Database, withDB.Migration = &db, &job
+	newDB := DatabaseSpec{Image: image("pg", "f")}
 	nextDB := *withDB
 	nextDB.Database = &newDB
 	for name, c := range map[string]struct {
@@ -76,7 +76,7 @@ func TestPinsThatStay(t *testing.T) {
 	}
 	// Another image of the database takes its place, here from another repository.
 	moved := *without
-	next := image("pg2", "f")
+	next := DatabaseSpec{Image: image("pg2", "f")}
 	moved.Database = &next
 	if plan := PlanPins(without, moved, held, time.Now()); !slices.Equal(names(plan.Remove), []string{"database.deployed=pg:d"}) {
 		t.Errorf("remove %v", names(plan.Remove))

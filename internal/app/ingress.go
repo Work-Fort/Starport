@@ -52,7 +52,157 @@ func (g *Ingress) Publish(ctx context.Context, id domain.InstallationID, generat
 	if err != nil {
 		return domain.IngressBinding{}, err
 	}
-	return g.settle(ctx, slot, generation, target, targets)
+	return g.settle(ctx, slot, generation, target, targets, false)
+}
+
+// Restore is Publish for a target that is the only one that may be served, such as
+// the old revision after its successor failed. If it doesn't fit the route, whatever
+// else is served there is withdrawn as well.
+func (g *Ingress) Restore(ctx context.Context, id domain.InstallationID, generation int64, target domain.IngressTarget) (domain.IngressBinding, error) {
+	target, err := target.Resolve()
+	if err != nil {
+		return domain.IngressBinding{}, err
+	}
+	slot, err := g.store.IngressSlot(ctx, id, target.Intent.Slot)
+	if err != nil {
+		return domain.IngressBinding{}, err
+	}
+	targets, _, err := g.store.IngressTargets(ctx, id, slot.Name)
+	if err != nil {
+		return domain.IngressBinding{}, err
+	}
+	return g.settle(ctx, slot, generation, target, targets, true)
+}
+
+// Guard withdraws what a slot serves now if the route or the endpoint is no longer
+// as approved, and moves no traffic otherwise. It returns nil if what is served fits,
+// or if nothing is.
+func (g *Ingress) Guard(ctx context.Context, id domain.InstallationID, generation int64, slotName string) error {
+	slot, err := g.store.IngressSlot(ctx, id, slotName)
+	if err != nil {
+		return err
+	}
+	targets, active, err := g.store.IngressTargets(ctx, id, slot.Name)
+	if err != nil || len(targets) == 0 {
+		return err
+	}
+	if active == nil {
+		active = &targets[0]
+	}
+	m := g.move(slot, generation, *active, targets)
+	m.hold = true
+	state, err := m.run(ctx)
+	if state == domain.BindingBound {
+		return nil // it is recorded as such by whoever moves the traffic
+	}
+	return g.record(ctx, m, state, err)
+}
+
+// Precheck reads route and endpoint, and refuses an intent that they don't fit
+// whatever the address will be. So a rollout that can't get traffic ends before it
+// changes anything.
+func (g *Ingress) Precheck(ctx context.Context, id domain.InstallationID, in domain.IngressIntent) error {
+	slot, err := g.store.IngressSlot(ctx, id, in.Slot)
+	if err != nil {
+		return err
+	}
+	m := g.move(slot, 0, domain.IngressTarget{}, nil)
+	route, err := g.gateway.Route(ctx, slot.RouteID)
+	if err != nil {
+		_, err = m.unread("route", err)
+		return fmt.Errorf("ingress slot %s: %w", slot.Name, err)
+	}
+	endpoint, err := g.gateway.Endpoint(ctx, slot.EndpointID)
+	if err != nil {
+		_, err = m.unread("endpoint", err)
+		return fmt.Errorf("ingress slot %s: %w", slot.Name, err)
+	}
+	// Whether the hop is protected depends on the address, which isn't known yet.
+	if _, ok := slot.Check(in, route, endpoint, domain.Address{Protocol: domain.ProtocolHTTPS}); !ok {
+		return fmt.Errorf("ingress slot %s: %w", slot.Name, domain.ErrRouteMismatch)
+	}
+	return nil
+}
+
+// Withdraw makes sure that nothing of the installation is served through a slot, and
+// then forgets what was. Only the endpoint matters for that. One that an operator has
+// disabled serves nothing and stays as it is; it is remembered, since enabling it would
+// serve again. After an error something may still be served.
+func (g *Ingress) Withdraw(ctx context.Context, id domain.InstallationID, generation int64, slotName string) error {
+	slot, err := g.store.IngressSlot(ctx, id, slotName)
+	if err != nil {
+		return err
+	}
+	targets, active, err := g.store.IngressTargets(ctx, id, slot.Name)
+	if err != nil {
+		return err
+	}
+	if active == nil {
+		active = &domain.IngressTarget{Intent: domain.IngressIntent{Slot: slot.Name}}
+		if len(targets) > 0 {
+			active = &targets[0]
+		}
+	}
+	m := g.move(slot, generation, *active, targets)
+	for range maxRounds {
+		done, err := m.leave(ctx)
+		if err != nil {
+			return fmt.Errorf("withdraw ingress slot %s: %w", slot.Name, err)
+		}
+		if done {
+			return nil
+		}
+	}
+	return fmt.Errorf("withdraw ingress slot %s: the endpoint keeps changing: %w", slot.Name, domain.ErrUnavailable)
+}
+
+// leave is one round of Withdraw. It returns false if the endpoint has to be read
+// again.
+func (m *move) leave(ctx context.Context) (bool, error) {
+	endpoint, err := m.gateway.Endpoint(ctx, m.slot.EndpointID)
+	if err != nil {
+		// Also if there is none: it may only be hidden, and serve.
+		return false, fmt.Errorf("read the endpoint: %w", err)
+	}
+	id, name := m.slot.InstallationID, m.slot.Name
+	m.binding.EndpointRevision = endpoint.Revision
+	m.binding.VerifiedAt = time.Now().UTC().Truncate(time.Millisecond)
+	ours := endpoint.Available && m.at(endpoint.Address) != nil
+	if endpoint.Disabled {
+		if len(m.known) == 0 {
+			return true, m.store.ReleaseIngress(ctx, id, m.binding.Generation, name, endpoint.Revision)
+		}
+		m.binding.State = domain.BindingMismatch
+		return true, m.store.RecordBinding(ctx, m.binding, m.target)
+	}
+	unsettled, err := m.store.UnsettledWrite(ctx, id, name, endpoint.Revision)
+	if err != nil {
+		return false, err
+	}
+	if !ours && (!unsettled || endpoint.Available) {
+		return true, m.store.ReleaseIngress(ctx, id, m.binding.Generation, name, endpoint.Revision)
+	}
+	if !m.slot.Owns(endpoint) {
+		return false, fmt.Errorf("the endpoint isn't Starport's any more: %w", domain.ErrRouteMismatch)
+	}
+	if _, err := m.point(ctx, endpoint, nil); err != nil && !errors.Is(err, domain.ErrStaleRevision) {
+		return false, err
+	}
+	return false, nil
+}
+
+// withdrawn reports whether an error of Publish or Restore still means that nothing
+// but what may be served is.
+func withdrawn(err error) bool {
+	if err == nil {
+		return true
+	}
+	for _, unsure := range []error{domain.ErrUnavailable, domain.ErrStale, domain.ErrRefused, domain.ErrNotFound} {
+		if errors.Is(err, unsure) {
+			return false
+		}
+	}
+	return errors.Is(err, domain.ErrRouteMismatch)
 }
 
 // Recheck reads route and endpoint again for the revision that was bound last.
@@ -72,27 +222,38 @@ func (g *Ingress) Recheck(ctx context.Context, id domain.InstallationID, generat
 	if active == nil {
 		return domain.IngressBinding{}, fmt.Errorf("a bound revision of slot %s: %w", slot.Name, domain.ErrNotFound)
 	}
-	return g.settle(ctx, slot, generation, *active, targets)
+	return g.settle(ctx, slot, generation, *active, targets, false)
 }
 
 // settle brings the endpoint to target, records the outcome and returns it.
-func (g *Ingress) settle(ctx context.Context, slot domain.IngressSlot, generation int64, target domain.IngressTarget, known []domain.IngressTarget) (domain.IngressBinding, error) {
-	m := &move{Ingress: g, slot: slot, target: target, known: known, binding: domain.IngressBinding{
+func (g *Ingress) settle(ctx context.Context, slot domain.IngressSlot, generation int64, target domain.IngressTarget, known []domain.IngressTarget, only bool) (domain.IngressBinding, error) {
+	m := g.move(slot, generation, target, known)
+	m.only = only
+	state, err := m.run(ctx)
+	err = g.record(ctx, m, state, err)
+	return m.binding, err
+}
+
+func (g *Ingress) move(slot domain.IngressSlot, generation int64, target domain.IngressTarget, known []domain.IngressTarget) *move {
+	return &move{Ingress: g, slot: slot, target: target, known: known, binding: domain.IngressBinding{
 		InstallationID: slot.InstallationID, Generation: generation, Intent: target.Intent,
 		RouteID: slot.RouteID, EndpointID: slot.EndpointID, Host: slot.Host,
 	}}
-	state, err := m.run(ctx)
+}
+
+// record keeps what became of m.
+func (g *Ingress) record(ctx context.Context, m *move, state domain.BindingState, err error) error {
 	m.binding.State = state
 	switch state {
 	case domain.BindingBound:
-		m.binding.RevisionID = target.RevisionID
+		m.binding.RevisionID = m.target.RevisionID
 	case domain.BindingPending:
 		m.binding.Verified = domain.Verified{}
 	case domain.BindingUnavailable:
 		m.binding.Verified, m.binding.VerifiedAt = domain.Verified{}, time.Time{}
 		m.binding.RouteRevision, m.binding.EndpointRevision = 0, 0
 	}
-	if record := g.store.RecordBinding(ctx, m.binding, target); record != nil {
+	if record := g.store.RecordBinding(ctx, m.binding, m.target); record != nil {
 		if state == domain.BindingBound {
 			// Without the record it isn't certain that this is still so.
 			m.binding.State, m.binding.RevisionID, m.binding.Verified = domain.BindingPending, "", domain.Verified{}
@@ -100,9 +261,9 @@ func (g *Ingress) settle(ctx context.Context, slot domain.IngressSlot, generatio
 		err = errors.Join(err, fmt.Errorf("record the binding: %w", record))
 	}
 	if err != nil {
-		err = fmt.Errorf("ingress slot %s: %w", slot.Name, err)
+		err = fmt.Errorf("ingress slot %s: %w", m.slot.Name, err)
 	}
-	return m.binding, err
+	return err
 }
 
 // move is one attempt to bring an endpoint to a target.
@@ -113,6 +274,8 @@ type move struct {
 	known       []domain.IngressTarget
 	binding     domain.IngressBinding
 	nodeChecked bool
+	hold        bool // move nothing
+	only        bool // nothing but the target may be served
 }
 
 func (m *move) run(ctx context.Context) (domain.BindingState, error) {
@@ -161,6 +324,12 @@ func (m *move) round(ctx context.Context) (domain.BindingState, error) {
 	}
 	if unsettled {
 		return m.change(ctx, endpoint, serving)
+	}
+	if m.hold {
+		return domain.BindingBound, nil
+	}
+	if !fits && m.only && serving != nil && serving.Address != m.target.Address {
+		return m.withdraw(ctx, endpoint)
 	}
 	if !fits {
 		// What is served now, if anything, fits the route. Only the target doesn't.
