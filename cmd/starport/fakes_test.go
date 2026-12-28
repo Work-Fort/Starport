@@ -24,6 +24,16 @@ type obj = map[string]any
 // nexusName is what Nexus takes as the name of a network, VM, drive or snapshot.
 var nexusName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,22}[a-z0-9])?$`)
 
+var numericUser = regexp.MustCompile(`^[0-9]+(:[0-9]+)?$`)
+
+// takesUser is whether Nexus takes the user of a request for a VM. Without one
+// it uses that of the image.
+func takesUser(in obj) bool {
+	user, set := in["user"]
+	name, _ := user.(string)
+	return !set || numericUser.MatchString(name)
+}
+
 // fake is a service that a test can cut off, make fail, and look into.
 type fake struct {
 	mu       sync.Mutex
@@ -270,7 +280,7 @@ func (n *fakeNexus) handle(who, call string, r *http.Request, in obj) (int, any)
 	if call == "POST /v1/keyed/vms" {
 		key := in["idempotency_key"].(string)
 		name := in["name"].(string)
-		if !nexusName.MatchString(name) {
+		if !nexusName.MatchString(name) || !takesUser(in) {
 			return problem(400, "")
 		}
 		if before := n.keys[key]; before != nil {

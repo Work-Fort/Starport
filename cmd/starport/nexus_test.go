@@ -197,6 +197,16 @@ func (n *dbNexus) answer(r *http.Request, parts []string, in obj) (int, any) {
 			return refuse(400, "")
 		}
 	}
+	if route == "keyed vms" {
+		if !takesUser(in) {
+			n.t.Errorf("Nexus doesn't take the user %q", in["user"])
+			return refuse(400, "")
+		}
+		// The image of a database may name its user, which Nexus doesn't take.
+		if strings.HasPrefix(in["name"].(string), "sp-db") && (in["user"] != "0:0" || in["allow_root"] != true || in["allow_root_reason"] == nil) {
+			n.t.Errorf("a database asks for the user %v, root: %v (%v)", in["user"], in["allow_root"], in["allow_root_reason"])
+		}
+	}
 	switch route {
 	case "GET networks":
 		if net := n.networks[parts[1]]; net != nil {

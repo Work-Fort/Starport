@@ -18,7 +18,8 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath \
 FROM postgres:${PG_MAJOR}-bookworm
 COPY --from=build /out/starport-pg /usr/local/bin/starport-pg
 # It starts as root to make the data directory, and then runs as postgres (999) for good.
-USER root
+# Nexus only takes a numeric user.
+USER 0:0
 STOPSIGNAL SIGTERM
 ENTRYPOINT ["starport-pg"]
 CMD []

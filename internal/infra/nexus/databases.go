@@ -253,6 +253,7 @@ func (r Databases) StartInstance(ctx context.Context, i domain.Instance, passwor
 			Tags:            []string{keepTag},
 			ProjectId:       i.ProjectID,
 			Image:           i.Image,
+			User:            "0:0", // Nexus takes no names, and an image may have one
 			AllowRoot:       true,
 			AllowRootReason: "the entrypoint makes the data directory for the user of PostgreSQL and then runs as that for good",
 			NetworkId:       i.Network.ID,
