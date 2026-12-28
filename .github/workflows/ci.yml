@@ -64,3 +64,15 @@ jobs:
           done
           docker logs starport
           exit 1
+
+  postgres-image:
+    name: PostgreSQL ${{ matrix.major }} image
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        major: ["17", "18"]
+    steps:
+      - uses: actions/checkout@v6
+      - run: docker build -f Dockerfile.postgres --build-arg PG_MAJOR=${{ matrix.major }} -t starport-postgres:ci .
+      - run: bash .mise/tasks/check/postgres-image starport-postgres:ci ${{ matrix.major }}

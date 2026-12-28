@@ -386,7 +386,7 @@ type DatabaseRuntime interface {
 	// Host returns where on its network exactly this instance is. It fails with
 	// ErrUnavailable if there is none or it has no address.
 	Host(ctx context.Context, i Instance) (string, error)
-	// StartInstance starts i, which gives the SQL role password before anything can
+	// StartInstance starts i, which gives password to the SQL role before anything can
 	// connect. The role is made if it isn't there, and never has more rights than an
 	// app needs. It returns when i answers, or with Verify as soon as i was started.
 	//

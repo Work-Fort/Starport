@@ -482,7 +482,8 @@ func (b *binaries) start(t *testing.T, drive string, vm *dbVM) *server {
 	c.Mount, c.Socket, c.Programs, c.Log = drive, filepath.Join(dir, "s"), b.dir, log
 	c.UID, c.GID, c.LocalAuth, c.Listen = os.Getuid(), os.Getgid(), "trust", "127.0.0.1"
 	c.CheckMount = func(string) error { return nil }
-	c.Options = []string{"-c", "log_min_messages=info", "-c", "log_statement=all", "-c", "autovacuum=off"}
+	c.InitOptions = []string{"--no-sync"}
+	c.Options = []string{"-c", "fsync=off", "-c", "log_min_messages=info", "-c", "log_statement=all", "-c", "autovacuum=off"}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &server{bin: b.dir, config: c, cancel: cancel, done: make(chan struct{})}
 	go func() {

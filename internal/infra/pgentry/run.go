@@ -86,7 +86,8 @@ func (c Config) ensure(ctx context.Context) error {
 	case c.Mode != ModeServe:
 		return errNoDatabase
 	}
-	if err := c.command(ctx, "initdb", "--username=postgres", "--auth-local="+c.LocalAuth, "--auth-host=reject", "--encoding=UTF8", "-D", c.data()).Run(); err != nil {
+	args := []string{"--username=postgres", "--auth-local=" + c.LocalAuth, "--auth-host=reject", "--encoding=UTF8", "-D", c.data()}
+	if err := c.command(ctx, "initdb", append(args, c.InitOptions...)...).Run(); err != nil {
 		return fmt.Errorf("initdb: %w", err)
 	}
 	return nil
@@ -140,7 +141,8 @@ type server struct {
 // start runs PostgreSQL on the socket, and on the addresses of listen if there are any.
 // It isn't bound to a context: only stop ends it.
 func (c Config) start(listen string) (*server, error) {
-	args := []string{"-D", c.data(), "-c", "listen_addresses=" + listen, "-c", "port=" + strconv.Itoa(c.Port), "-k", c.Socket, "-c", "hba_file=" + c.hbaFile()}
+	args := []string{"-D", c.data(), "-c", "listen_addresses=" + listen, "-c", "port=" + strconv.Itoa(c.Port), "-k", c.Socket, "-c", "hba_file=" + c.hbaFile(),
+		"-c", "logging_collector=off", "-c", "log_destination=stderr"} // to the log of the VM, not onto the drive
 	s := &server{cmd: c.command(context.Background(), "postgres", append(args, c.Options...)...), done: make(chan struct{})}
 	s.cmd.Stdout = c.Log
 	if err := s.cmd.Start(); err != nil {

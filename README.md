@@ -247,8 +247,18 @@ and the addresses that Pylon connects from. A release only names the slot.
 drive of its own. `app.Worker` runs it on Nexus and `app.Tasks` takes requests:
 
 - **Private:** it is only on the installation's private network and publishes no
-  port. Nexus gets the password as a file, and PostgreSQL reads it from there.
-  The role of the app is never a superuser.
+  port. Nexus gets the password as a file with each start, and PostgreSQL reads it
+  from there. The role of the app is never a superuser, and the superuser has no
+  password and can't sign in over the network.
+- **Its own image:** a release has to name `ghcr.io/work-fort/starport-postgres:17` or
+  `:18`, or a copy of it in Factory. That is the official Debian image with the entrypoint
+  `starport-pg`. It sets the password over the local socket before PostgreSQL listens on
+  the network, so Starport never runs a command in a VM. The official image alone doesn't
+  become ready.
+- **Observed, not restarted:** the VM says over HTTP, on port 15432 (15433 if PostgreSQL
+  has that one), that this instance is ready. Starport replaces an instance that has
+  ended. Nexus must not restart one by itself, so it has to support `observe_only` in
+  health checks; otherwise Starport refuses to start a database.
 - **One writer:** each instance has an epoch, which must be recorded as the writer
   of the drive before the instance starts. It is only given up once Nexus says that
   the instance has stopped and the drive is free. If that isn't certain, nothing
@@ -260,8 +270,8 @@ drive of its own. `app.Worker` runs it on Nexus and `app.Tasks` takes requests:
   `backup_policy` makes them on a schedule; only those are removed again, when there
   are more than `keep_count`.
 - **A restore** names a backup and makes a fresh drive. It is started on a network of
-  its own, gets the present password and is read in full. Only then does the
-  database move to it. The drive before is kept.
+  its own, where it doesn't listen, gets the present password and is read in full. Only
+  if that ends with exit code 0 does the database move to it. The drive before is kept.
 - **A rotation** changes the password of the role itself, with a short restart, and
   then rolls out a revision whose components have the new version. A version that was
   replaced never comes back.
@@ -283,8 +293,12 @@ its own, with another prefix and network.
 
 Nexus's policy must let Starport's principal list all VMs of the node, change and read the
 environment of its own, and use `allow_root` and the tag `do-not-reap`
-for the database VM. Its image must run PostgreSQL as user 999, as the official
-Debian one does.
+for the database VM. It needs no permission to run commands in VMs (`vm:exec`). The
+entrypoint only is root to make the data directory, and then runs as user 999. It leaves
+the owner of the drive as it is, which Nexus needs for snapshots.
+
+**Upgrading** from a version that ran the official PostgreSQL image: upgrade Nexus first,
+and then roll out a release with the image above right after Starport. Its data stays.
 
 **Not there yet:** readiness checks over HTTPS (use an HTTP port for them), public
 ingress, and ad hoc jobs without a database.
@@ -294,4 +308,5 @@ ingress, and ad hoc jobs without a database.
 `mise run ci` runs the linters, the tests and a release build. Tests use
 SQLite, and PostgreSQL too if `STARPORT_TEST_POSTGRES_DSN` names a server where
 they may create databases. CI always runs both. The restore drill starts a server of its
-own, and is skipped without `initdb`.
+own, and is skipped without `initdb`. `mise run check:postgres-image <image> <major>`
+checks a built `Dockerfile.postgres` with docker, as CI does.

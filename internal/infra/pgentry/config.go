@@ -60,8 +60,9 @@ type Config struct {
 	UID, GID  int    // that everything runs as after the drive was looked at
 	LocalAuth string // how the superuser signs in over the socket
 	Listen    string // address for apps
-	Options   []string
 	Log       io.Writer
+	// Options and InitOptions are more arguments of postgres and initdb.
+	Options, InitOptions []string
 	// CheckMount fails if there is no drive at a path.
 	CheckMount func(path string) error
 }
