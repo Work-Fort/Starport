@@ -370,6 +370,12 @@ type Instance struct {
 	Drive     string
 	Image     string // "<host>/<repository>@sha256:<hex>"
 	Spec      DatabaseSpec
+	// Version is that of the password which the instance starts with. It may be newer
+	// than the one of Spec.
+	Version string
+	// Verify is for a restored drive: the instance gives the role its password, reads
+	// the whole database and ends. It never listens on the network.
+	Verify bool
 }
 
 // DatabaseRuntime runs PostgreSQL. Repeating any of its calls is harmless.
@@ -380,16 +386,17 @@ type DatabaseRuntime interface {
 	// Host returns where on its network exactly this instance is. It fails with
 	// ErrUnavailable if there is none or it has no address.
 	Host(ctx context.Context, i Instance) (string, error)
-	// StartInstance returns when i answers. An instance of an earlier epoch is
-	// fenced first, so i has to be the recorded writer. It fails with ErrSingleWriter if
-	// something else has the drive, and with ErrStale if i was there and is gone,
-	// or if Key belongs to another epoch.
+	// StartInstance starts i, which gives password to the SQL role before anything can
+	// connect. The role is made if it isn't there, and never has more rights than an
+	// app needs. It returns when i answers, or with Verify as soon as i was started.
+	//
+	// An instance of an earlier epoch is fenced first, so i has to be the recorded
+	// writer. It fails with ErrSingleWriter if something else has the drive, with
+	// ErrStale if i has ended or is gone, or if Key belongs to another epoch, and with
+	// ErrInvalid if the runtime might start i again by itself.
 	StartInstance(ctx context.Context, i Instance, password Secret) error
-	// SetCredential gives the SQL role the password that i was started with. The
-	// role is made if it isn't there, and never has more rights than an app needs.
-	// It fails with ErrStale if only another instance could do it.
-	SetCredential(ctx context.Context, i Instance) error
-	// Check reads what the database holds. It fails with ErrUnhealthy if it can't.
+	// Check waits until i, which was started with Verify, has read what the database
+	// holds. It fails with ErrUnhealthy unless i says that it could.
 	Check(ctx context.Context, i Instance) error
 	// Fence returns nil only if it is certain that nothing can write to the drive.
 	// It removes the instance with this key and epoch, and nothing else.

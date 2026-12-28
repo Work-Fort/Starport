@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -268,8 +269,8 @@ func TestTheDatabaseIsPrivate(t *testing.T) {
 		}
 		env, err := json.Marshal(vm.body["env"])
 		must(t, err)
-		if bytes.Contains(env, []byte("hunter2")) || strings.Contains(strings.Join(w.nexus.execs, "\n"), "hunter2") {
-			t.Error("the password is in the environment or in a command")
+		if bytes.Contains(env, []byte("hunter2")) || vm.body["secret_files"] != nil {
+			t.Error("the password is in the environment, or was sent before Nexus was checked")
 		}
 		if p := w.factory.pins["repo_postgres/web1.database.deployed"]; len(w.factory.pins) != 1 || p.digest != digest("c") {
 			t.Errorf("pins %v", w.factory.pins)
@@ -530,7 +531,7 @@ func TestBackupAndRestore(t *testing.T) {
 		fails(t, err, domain.ErrPermissionDenied)
 
 		// A fresh drive that fails its check never replaces the one in use.
-		w.nexus.fail = func(cmd []string) bool { return cmd[0] == "pg_dump" }
+		w.nexus.fail = func(mode string) bool { return mode == "verify" }
 		bad, err := w.request("admin", domain.NewTask{Kind: domain.OperationRestore, BackupID: backup.BackupID, Target: "bad"})
 		must(t, err)
 		if bad = w.finish(bad.ID); bad.State != domain.TaskFailed || w.database().Drive != live.Drive || w.database().Writer == 0 {
@@ -630,7 +631,7 @@ func TestRotationOnlyGoesForward(t *testing.T) {
 
 		w.write("secrets/sec_db/ver_3", "hunter2-three")
 		// The role may have it already when this fails, so it doesn't end.
-		w.nexus.fail = func(cmd []string) bool { return cmd[0] == "psql" }
+		w.nexus.fail = func(mode string) bool { return mode == "serve" }
 		for range 7 {
 			w.pass()
 		}
@@ -1243,5 +1244,199 @@ func TestContractVectors(t *testing.T) {
 	}
 	if calls < 7 || len(vectors.Migrations) < 16 || checked < 8 {
 		t.Errorf("ran %d calls, %d migrations and %d credential cases", calls, len(vectors.Migrations), checked)
+	}
+}
+
+// TestNoExecCalled goes through all that a database can live through. Starport never
+// runs a command in a VM, so it needs no permission to.
+func TestNoExecCalled(t *testing.T) {
+	each(t, func(t *testing.T, path string) {
+		w := up(t, path)
+		backup := w.do(domain.NewTask{Kind: domain.OperationBackup})
+		w.do(domain.NewTask{Kind: domain.OperationRotate, Version: "ver_2"})
+		w.do(domain.NewTask{Kind: domain.OperationRestore, BackupID: backup.BackupID, Target: "drill"})
+		for _, kind := range []domain.OperationKind{domain.OperationStop, domain.OperationStart, domain.OperationUninstall} {
+			_, err := w.submit("admin", domain.Change{Kind: kind})
+			must(t, err)
+			w.components()
+			w.pass()
+			if running := w.nexus.one("sp-db") != nil; running != (kind == domain.OperationStart) {
+				t.Fatalf("%s: the database runs: %v", kind, running)
+			}
+		}
+		starts := 0
+		for _, r := range w.nexus.requests {
+			if strings.HasSuffix(r, "/exec") {
+				t.Error(r)
+			}
+			if strings.HasSuffix(r, "/start") {
+				starts++
+			}
+		}
+		if starts != 5 { // deploy, rotation, check, restored, start
+			t.Errorf("%d starts in %q", starts, w.nexus.requests)
+		}
+	})
+}
+
+// TestADatabaseIsOnlyObserved: a Nexus that may restart the VM by itself gets no
+// password and starts nothing.
+func TestADatabaseIsOnlyObserved(t *testing.T) {
+	t.Parallel()
+	for name, keeps := range map[string]func(vm obj){
+		"observe_only is unknown": func(vm obj) {
+			check := maps.Clone(vm["health_check"].(obj))
+			delete(check, "observe_only")
+			vm["health_check"] = check
+		},
+		"observe_only is false": func(vm obj) {
+			check := maps.Clone(vm["health_check"].(obj))
+			check["observe_only"] = false
+			vm["health_check"] = check
+		},
+		"no health check":      func(vm obj) { delete(vm, "health_check") },
+		"always restarted":     func(vm obj) { vm["restart_policy"] = "always" },
+		"an unknown restarter": func(vm obj) { delete(vm, "restart_policy") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			each(t, func(t *testing.T, path string) {
+				w := newWorld(t, path)
+				w.ensure(spec())
+				w.components()
+				w.nexus.keeps = keeps
+				fails(t, w.worker.Pass(t.Context()), domain.ErrInvalid)
+				w.pass()
+				w.pass()
+				for _, r := range w.nexus.requests {
+					if strings.HasSuffix(r, "/start") {
+						t.Fatal("it was started")
+					}
+				}
+				if d := w.database(); d.State == domain.DatabaseRunning || len(w.nexus.drives) != 1 {
+					t.Errorf("%+v", d)
+				}
+				w.nexus.keeps = nil // Nexus was upgraded
+				w.pass()
+				w.pass()
+				vm := w.nexus.one("sp-db")
+				if d := w.database(); d.State != domain.DatabaseRunning || vm == nil || vm.started != 1 {
+					t.Fatalf("%+v", d)
+				}
+				check := vm.body["health_check"].(obj)
+				if check["observe_only"] != true || check["max_restarts"] != nil || vm.body["restart_policy"] != "none" || vm.body["secret_files_on_restart"] != "drop" {
+					t.Errorf("%v", vm.body)
+				}
+			})
+		})
+	}
+}
+
+// TestReadinessNamesTheInstance: the path changes with the epoch and the password,
+// and the port is never that of PostgreSQL.
+func TestReadinessNamesTheInstance(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, t.TempDir()+"/starport.db")
+	taken := spec()
+	taken.Port = 15432
+	w.ensure(taken)
+	w.components()
+	w.pass()
+	seen := func(version string) string {
+		t.Helper()
+		env := w.nexus.one("sp-db").body["env"].(obj)
+		http := w.nexus.one("sp-db").body["health_check"].(obj)["http"].(obj)
+		if env["PGPORT"] != "15432" || env["STARPORT_DB_READY_PORT"] != "15433" || http["port"] != 15433.0 {
+			t.Errorf("%v, %v", env, http)
+		}
+		if env["STARPORT_DB_CREDENTIAL_VERSION"] != version || env["STARPORT_DB_EPOCH"] != fmt.Sprint(w.database().Epoch) || env["STARPORT_DB_READY_PATH"] != http["path"] {
+			t.Errorf("%v, %v", env, http)
+		}
+		return http["path"].(string)
+	}
+	first := seen("ver_1")
+	w.do(domain.NewTask{Kind: domain.OperationRotate, Version: "ver_2"})
+	if second := seen("ver_2"); second == first || !strings.HasPrefix(second, "/readyz/") {
+		t.Errorf("%s after %s", second, first)
+	}
+	if port := spec().ReadyPort(); port != 15432 {
+		t.Errorf("port %d", port)
+	}
+}
+
+// TestACrashedDatabaseIsReplaced at once, by an instance that gets the password again.
+func TestACrashedDatabaseIsReplaced(t *testing.T) {
+	each(t, func(t *testing.T, path string) {
+		w := up(t, path)
+		first, epoch := w.nexus.one("sp-db"), w.database().Epoch
+		w.nexus.end(first, ending(1))
+		began := time.Now()
+		w.pass()
+		w.pass()
+		vm := w.nexus.one("sp-db")
+		if d := w.database(); d.Ready != epoch+1 || vm.id == first.id || len(vm.secrets) != 1 || first.started != 1 || w.nexus.conflicts != 0 {
+			t.Errorf("%+v", d)
+		}
+
+		// One that ends as soon as it starts isn't waited for either.
+		w.nexus.end(vm, ending(1))
+		w.nexus.fail = func(string) bool { return true }
+		for range 4 {
+			w.pass()
+		}
+		if took := time.Since(began); took > time.Minute {
+			t.Errorf("it took %s", took)
+		}
+	})
+}
+
+// TestARefusalIsNotWaitedFor has Nexus refuse to show a VM that was started.
+func TestARefusalIsNotWaitedFor(t *testing.T) {
+	each(t, func(t *testing.T, path string) {
+		w := newWorld(t, path)
+		w.ensure(spec())
+		w.components()
+		started := false
+		w.nexus.denies = func(r *http.Request) bool {
+			refused := started && r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/vms/")
+			started = started || strings.HasSuffix(r.URL.Path, "/start")
+			return refused
+		}
+		began := time.Now()
+		fails(t, w.worker.Pass(t.Context()), domain.ErrPermissionDenied)
+		if took := time.Since(began); !started || took > time.Minute {
+			t.Errorf("started %v, took %s", started, took)
+		}
+	})
+}
+
+// TestOnlyANormalEndVerifies a restored drive.
+func TestOnlyANormalEndVerifies(t *testing.T) {
+	t.Parallel()
+	for name, verified := range map[string]obj{
+		"no exit code":    {"exit_reason": "exited"},
+		"no reason":       {"last_exit_code": 0},
+		"another code":    {"exit_reason": "exited", "last_exit_code": 3},
+		"crashed":         {"exit_reason": "crashed", "last_exit_code": 0},
+		"stopped":         {"exit_reason": "stopped", "last_exit_code": 0},
+		"out of memory":   {"exit_reason": "oom_killed", "last_exit_code": 0},
+		"lost":            {"exit_reason": "runtime_lost", "last_exit_code": 0},
+		"nothing is said": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			each(t, func(t *testing.T, path string) {
+				w := up(t, path)
+				backup := w.do(domain.NewTask{Kind: domain.OperationBackup})
+				live := w.database().Drive
+				w.nexus.verified = verified
+				task, err := w.request("admin", domain.NewTask{Kind: domain.OperationRestore, BackupID: backup.BackupID, Target: "drill"})
+				must(t, err)
+				if task = w.finish(task.ID); task.State != domain.TaskFailed || task.Prepared || w.database().Drive != live {
+					t.Fatalf("%+v", task)
+				}
+				if d := w.nexus.drive(task.Drive); d == nil || d.vm != "" || len(w.nexus.vms) != 1 {
+					t.Error("the check isn't fenced")
+				}
+			})
+		})
 	}
 }

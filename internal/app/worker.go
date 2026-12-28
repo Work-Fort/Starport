@@ -318,6 +318,7 @@ func (w *Worker) start(ctx context.Context, d domain.Database) error {
 	}
 	now.Network = networkOf(d, e)
 	credential := d.Credential()
+	now.Version = credential.Version
 	password, err := w.resolve(ctx, e, credential)
 	if err != nil {
 		return fmt.Errorf("password: %w", err)
@@ -330,13 +331,14 @@ func (w *Worker) start(ctx context.Context, d domain.Database) error {
 		return err
 	}
 	err = w.databases.StartInstance(ctx, now, password)
-	if err == nil {
-		err = w.databases.SetCredential(ctx, now)
-	}
 	if errors.Is(err, domain.ErrStale) {
 		// The instance is gone, or no use. The next pass starts a new one.
+		slog.Warn("a database instance is replaced", "database", d.ID, "epoch", d.Epoch, "err", err)
 		d.Writer = d.Epoch
-		return errors.Join(err, w.release(ctx, d, d.State))
+		if kept := w.release(ctx, d, d.State); kept != nil {
+			return fmt.Errorf("replace an instance: %w", kept)
+		}
+		return err
 	}
 	if err != nil {
 		return fmt.Errorf("start: %w", err)
@@ -516,13 +518,11 @@ func (w *Worker) prepare(ctx context.Context, d domain.Database, t *domain.Task)
 		return err
 	}
 	apart := domain.Network{ID: d.Quarantine, Name: restoreNetworkName(d.InstallationID), CIDR: e.RestoreCIDR, Only: string(t.ID)}
-	check := domain.Instance{Key: string(t.ID), Epoch: epoch, ProjectID: d.ProjectID, Network: apart, Drive: t.Drive, Image: image, Spec: d.Spec}
+	check := domain.Instance{Key: string(t.ID), Epoch: epoch, ProjectID: d.ProjectID, Network: apart, Drive: t.Drive, Image: image, Spec: d.Spec,
+		Version: d.Spec.Credential.Version, Verify: true}
+	// The backup can hold a retired password. This replaces it before the drive gets
+	// onto the network of the installation.
 	err = w.databases.StartInstance(ctx, check, password)
-	if err == nil {
-		// The backup can hold a retired password. It goes before the drive gets
-		// onto the network of the installation.
-		err = w.databases.SetCredential(ctx, check)
-	}
 	if err == nil {
 		err = w.databases.Check(ctx, check)
 	}

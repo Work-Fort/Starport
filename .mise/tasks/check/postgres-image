@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Check the PostgreSQL image with real owners and users (needs docker)"
+#USAGE arg "<image>" help="the image to check"
+#USAGE arg "<major>" help="its PostgreSQL major version"
+set -euo pipefail
+
+image="${1:-${usage_image:?}}"
+major="${2:-${usage_major:?}}"
+id="starport-pg-check-$$"
+data="/var/lib/postgresql/$major/data"
+
+cleanup() {
+  docker rm -fv "$id" >/dev/null 2>&1 || true
+  docker volume rm -f "$id-drive" "$id-empty" "$id-secrets" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+fail() {
+  echo "check:postgres-image: $*" >&2
+  docker logs "$id" >&2 2>&1 || true
+  exit 1
+}
+same() { [ "$2" = "$3" ] || fail "$1: '$2', want '$3'"; }
+
+# As root in the image, with the volumes elsewhere.
+setup() {
+  docker run --rm --entrypoint bash -v "$id-drive:/drive" -v "$id-empty:/empty" -v "$id-secrets:/secrets" "$image" -c "$1"
+}
+password() {
+  setup "printf '%s\n' '$1' >/secrets/database-password && chown 999:999 /secrets/database-password && chmod 0400 /secrets/database-password"
+}
+# start <mode> <drive> [docker arguments]
+start() {
+  local mode="$1" drive="$2"
+  shift 2
+  docker rm -fv "$id" >/dev/null 2>&1 || true
+  docker run -d --name "$id" -p 127.0.0.1::15432 "$@" \
+    -v "$id-$drive:/var/lib/postgresql:nocopy" -v "$id-secrets:/run/nexus/secrets:ro,nocopy" \
+    -e STARPORT_DB_MODE="$mode" -e STARPORT_DB_ROLE=app -e STARPORT_DB_EPOCH=1 -e STARPORT_DB_CREDENTIAL_VERSION=v1 \
+    -e STARPORT_DB_READY_PORT=15432 -e STARPORT_DB_READY_PATH=/readyz/check \
+    -e PGDATA="$data" -e PGPORT=5432 "$image" >/dev/null
+}
+ready() {
+  local at
+  for _ in $(seq 60); do
+    at="$(docker port "$id" 15432/tcp 2>/dev/null | head -n1)" || true
+    if [ -n "$at" ] && curl -fsS -m 5 "http://$at/readyz/check" >/dev/null 2>&1; then
+      same "another path" "$(curl -s -m 5 -o /dev/null -w '%{http_code}' "http://$at/readyz/other")" 404
+      return
+    fi
+    [ "$(docker inspect -f '{{.State.Running}}' "$id")" = true ] || fail "it ended"
+    sleep 1
+  done
+  fail "it isn't ready"
+}
+ended() { timeout 60 docker wait "$id" || fail "it doesn't end"; }
+sql() { # <user> <password>
+  docker exec -e PGPASSWORD="$2" "$id" psql -X -A -t -w -h 127.0.0.1 -U "$1" -d app -c "$3"
+}
+owner() { docker exec "$id" stat -c '%u:%g %a' "$1"; }
+
+setup "chown 1000:1000 /drive /empty && chmod 0700 /drive /empty"
+password first-password
+
+start serve drive
+ready
+same "top of the drive" "$(owner /var/lib/postgresql)" "1000:1000 711"
+same "data directory" "$(owner "$data")" "999:999 700"
+same "users of the entrypoint" "$(docker exec "$id" awk '/^Uid:/ {print $2, $3, $4, $5}' /proc/1/status)" "999 999 999 999"
+same "superuser" "$(sql app first-password 'SELECT rolsuper FROM pg_roles WHERE rolname = current_user')" f
+sql app first-password "CREATE TABLE notes AS SELECT 'kept' AS note" >/dev/null
+if sql postgres first-password "SELECT 1" >/dev/null 2>&1; then fail "the superuser gets in over TCP"; fi
+docker stop -t 60 "$id" >/dev/null
+same "exit code after a stop" "$(docker inspect -f '{{.State.ExitCode}}' "$id")" 0
+if docker logs "$id" 2>&1 | grep -q first-password; then fail "the log has the password"; fi
+
+# A file with another owner stays as it is.
+password second-password
+setup "touch /drive/$major/data/foreign && chown 1234:1234 /drive/$major/data/foreign"
+start serve drive
+ready
+same "a restored file" "$(owner "$data/foreign" | cut -d' ' -f1)" "1234:1234"
+same "data" "$(sql app second-password 'SELECT note FROM notes')" kept
+if sql app first-password "SELECT 1" >/dev/null 2>&1; then fail "the password before still works"; fi
+docker stop -t 60 "$id" >/dev/null
+
+start verify drive --network none
+same "exit code of verify" "$(ended)" 0
+start verify empty --network none
+[ "$(ended)" != 0 ] || fail "verify accepts an empty drive"
+setup "[ -z \"\$(ls -A /empty/$major 2>/dev/null)\" ]" || fail "verify made a database"
+setup "rm /secrets/database-password"
+start serve drive
+[ "$(ended)" != 0 ] || fail "it starts without a password"
+
+# No drive: the image of 18 declares a volume there, so docker always mounts one.
+if [ "$major" = 17 ]; then
+  password third-password
+  docker rm -fv "$id" >/dev/null
+  docker run -d --name "$id" -v "$id-secrets:/run/nexus/secrets:ro,nocopy" \
+    -e STARPORT_DB_MODE=serve -e STARPORT_DB_ROLE=app -e STARPORT_DB_EPOCH=1 -e STARPORT_DB_CREDENTIAL_VERSION=v1 \
+    -e STARPORT_DB_READY_PORT=15432 -e STARPORT_DB_READY_PATH=/readyz/check -e PGDATA="$data" -e PGPORT=5432 "$image" >/dev/null
+  [ "$(ended)" != 0 ] || fail "it starts without a drive"
+fi
+echo "check:postgres-image: $image OK"

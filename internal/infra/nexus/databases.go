@@ -29,8 +29,6 @@ const (
 	// dataMount is where the drive goes. PGDATA is below it, by major version.
 	dataMount    = "/var/lib/postgresql"
 	passwordFile = "database-password"
-	secretsPath  = "/run/nexus/secrets/"
-	socket       = "/var/run/postgresql"
 	stopGraceSec = 120
 	keepTag      = "do-not-reap"
 	// postgresUID is the user of the official Debian image.
@@ -142,35 +140,72 @@ func (r Databases) instance(ctx context.Context, i domain.Instance) (*nexusv1.Vm
 	return vm, nil
 }
 
-// exec runs a command in the VM. What it prints isn't kept.
-func (r Databases) exec(ctx context.Context, vm string, cmd ...string) (bool, error) {
-	var out nexusv1.ExecVmResponse
-	limit := timeout
-	if cmd[0] == "pg_dump" {
-		limit = checkTimeout
-	}
-	if err := r.c.within(limit).call(ctx, http.MethodPost, path("vms", vm, "exec"), &nexusv1.ExecVmRequest{Cmd: cmd}, &out); err != nil {
-		return false, err
-	}
-	if out.ExitCode == nil {
-		return false, fmt.Errorf("nexus gave no exit code: %w", domain.ErrUnavailable)
-	}
-	return out.GetExitCode() == 0, nil
-}
-
-// answers asks over TCP: while the image sets a new database up, its server only
-// listens on the socket.
-func (r Databases) answers(ctx context.Context, vm string, port int32) (bool, error) {
-	return r.exec(ctx, vm, "pg_isready", "-q", "-h", "127.0.0.1", "-p", strconv.Itoa(int(port)))
+// ready reports whether the instance in vm says that it has its password and answers.
+func ready(vm *nexusv1.Vm) bool {
+	return vm.GetState() == "running" && vm.GetHealth().GetState() == "healthy"
 }
 
 // Running implements domain.DatabaseRuntime.
 func (r Databases) Running(ctx context.Context, i domain.Instance) (bool, error) {
 	vm, err := r.instance(ctx, i)
-	if vm == nil || err != nil || vm.GetState() != "running" {
-		return false, err
+	return err == nil && ready(vm), err
+}
+
+// readyPath is where i says that it is ready. No other instance, and none with another
+// password, answers there.
+func readyPath(i domain.Instance) string {
+	sum := sha256.Sum256(fmt.Appendf(nil, "%q %d %q", i.Key, i.Epoch, i.Version))
+	return "/readyz/" + hex.EncodeToString(sum[:16])
+}
+
+// healthCheck has Nexus report on i, and do nothing else: a VM that Nexus starts again
+// by itself has no password.
+func healthCheck(i domain.Instance) *nexusv1.VmHealthCheck {
+	if i.Verify {
+		return nil
 	}
-	return r.answers(ctx, vm.GetId(), i.Spec.Port)
+	return &nexusv1.VmHealthCheck{Http: &nexusv1.VmHttpHealthCheck{Port: i.Spec.ReadyPort(), Path: readyPath(i)},
+		IntervalSec: 5, TimeoutSec: 10, StartPeriodSec: int32(readyTimeout / time.Second), ObserveOnly: true}
+}
+
+// environment is what starport-pg reads.
+func environment(i domain.Instance) map[string]string {
+	mode := "serve"
+	if i.Verify {
+		mode = "verify"
+	}
+	return map[string]string{
+		"PGDATA":                         dataMount + "/" + i.Spec.EngineVersion + "/data",
+		"PGPORT":                         strconv.Itoa(int(i.Spec.Port)),
+		"STARPORT_DB_MODE":               mode,
+		"STARPORT_DB_ROLE":               i.Spec.Role,
+		"STARPORT_DB_EPOCH":              strconv.FormatInt(i.Epoch, 10),
+		"STARPORT_DB_CREDENTIAL_VERSION": i.Version,
+		"STARPORT_DB_READY_PORT":         strconv.Itoa(int(i.Spec.ReadyPort())),
+		"STARPORT_DB_READY_PATH":         readyPath(i),
+	}
+}
+
+// checkRestarts refuses a VM that Nexus may start again by itself. A Nexus that doesn't
+// know observe_only leaves it out, so only what it says of the VM counts.
+func checkRestarts(vm *nexusv1.Vm, i domain.Instance) error {
+	if vm.GetRestartPolicy() != "none" {
+		return fmt.Errorf("nexus may restart VM %s after it ends: %w", vm.GetId(), domain.ErrInvalid)
+	}
+	have, want := vm.GetHealthCheck(), healthCheck(i)
+	if want == nil {
+		if have != nil {
+			return fmt.Errorf("VM %s has a health check: %w", vm.GetId(), domain.ErrInvalid)
+		}
+		return nil
+	}
+	if !have.GetObserveOnly() || have.GetMaxRestarts() != 0 {
+		return fmt.Errorf("nexus may restart VM %s for its health, as it doesn't support observe_only: %w", vm.GetId(), domain.ErrInvalid)
+	}
+	if !proto.Equal(have.GetHttp(), want.GetHttp()) {
+		return fmt.Errorf("VM %s was made for another password: %w", vm.GetId(), domain.ErrStale)
+	}
+	return nil
 }
 
 // Host implements domain.DatabaseRuntime.
@@ -209,7 +244,8 @@ func (r Databases) StartInstance(ctx context.Context, i domain.Instance, passwor
 	if err != nil {
 		return err
 	}
-	if vm == nil {
+	found := vm != nil
+	if !found {
 		var made nexusv1.CreateVmResponse
 		err := r.c.call(ctx, http.MethodPost, "/v1/keyed/vms", &nexusv1.CreateVmRequest{
 			Name:            name("sp-db", i.Key),
@@ -218,22 +254,17 @@ func (r Databases) StartInstance(ctx context.Context, i domain.Instance, passwor
 			ProjectId:       i.ProjectID,
 			Image:           i.Image,
 			AllowRoot:       true,
-			AllowRootReason: "the entrypoint of the PostgreSQL image gives the data directory to its own user and then runs as that",
+			AllowRootReason: "the entrypoint makes the data directory for the user of PostgreSQL and then runs as that for good",
 			NetworkId:       i.Network.ID,
 			Cores:           i.Spec.Resources.Cores,
 			MemoryMib:       i.Spec.Resources.MemoryMiB,
 			StopGraceSec:    stopGraceSec,
-			RestartPolicy:   "always",
-			// PostgreSQL only reads the password when Starport sets it.
+			RestartPolicy:   "none",
+			// Each start needs the password, and only Starport has it.
 			SecretFilesOnRestart: "drop",
-			Env: map[string]string{
-				"PGDATA":                 dataMount + "/" + i.Spec.EngineVersion + "/data",
-				"PGPORT":                 strconv.Itoa(int(i.Spec.Port)),
-				"POSTGRES_DB":            i.Spec.Role,
-				"POSTGRES_PASSWORD_FILE": secretsPath + passwordFile,
-			},
-			SecretFiles:    files,
-			IdempotencyKey: "database:" + i.Key + ":" + strconv.FormatInt(i.Epoch, 10),
+			Env:                  environment(i),
+			HealthCheck:          healthCheck(i),
+			IdempotencyKey:       "database:" + i.Key + ":" + strconv.FormatInt(i.Epoch, 10),
 		}, &made)
 		if isCode(err, commonv1.ProvisioningErrorCode_PROVISIONING_ERROR_CODE_OUTCOME_UNKNOWN) ||
 			isCode(err, commonv1.ProvisioningErrorCode_PROVISIONING_ERROR_CODE_RESOURCE_CHANGED) {
@@ -242,12 +273,28 @@ func (r Databases) StartInstance(ctx context.Context, i domain.Instance, passwor
 		if err != nil {
 			return fmt.Errorf("create: %w", err)
 		}
-		vm = made.GetVm()
+		// What counts is what Nexus keeps, not what it answers to the request.
+		if vm, err = r.instance(ctx, i); err != nil {
+			return err
+		}
+		if vm == nil {
+			return fmt.Errorf("instance %d is gone: %w", i.Epoch, domain.ErrStale)
+		}
 	}
 	if err := checkPlace(vm, i.Network); err != nil {
 		return err
 	}
-	if vm.GetState() != "running" {
+	if err := checkRestarts(vm, i); err != nil {
+		if found {
+			// An earlier Starport or Nexus made it. Another one may do.
+			return errors.Join(domain.ErrStale, err)
+		}
+		return err
+	}
+	if vm.GetState() == "stopped" {
+		return fmt.Errorf("%s: %w", ending(vm), domain.ErrStale)
+	}
+	if vm.GetState() == "created" {
 		if err := r.attach(ctx, i.Drive, vm.GetId()); err != nil {
 			return err
 		}
@@ -256,7 +303,25 @@ func (r Databases) StartInstance(ctx context.Context, i domain.Instance, passwor
 			return fmt.Errorf("start: %w", err)
 		}
 	}
-	return r.await(ctx, vm.GetId(), i.Spec.Port)
+	if i.Verify {
+		return nil
+	}
+	_, err = r.await(ctx, i, vm.GetId(), readyTimeout, func(vm *nexusv1.Vm) (bool, error) {
+		if vm.GetState() == "stopped" {
+			return false, fmt.Errorf("%s: %w", ending(vm), domain.ErrStale)
+		}
+		return ready(vm), nil
+	})
+	return err
+}
+
+// ending says how the instance in vm ended.
+func ending(vm *nexusv1.Vm) string {
+	code := "no exit code"
+	if vm.LastExitCode != nil {
+		code = fmt.Sprint("exit code ", vm.GetLastExitCode())
+	}
+	return fmt.Sprintf("instance %d has ended: %q, %s", epochOf(vm), vm.GetExitReason(), code)
 }
 
 func (r Databases) attach(ctx context.Context, drive, vm string) error {
@@ -280,63 +345,34 @@ func (r Databases) attach(ctx context.Context, drive, vm string) error {
 	return nil
 }
 
-func (r Databases) await(ctx context.Context, vm string, port int32) error {
-	ctx, cancel := context.WithTimeout(ctx, readyTimeout)
+// await looks at the VM id of i until done says so or fails. Only a Nexus that can't be
+// reached now is asked again: whatever else it answers won't change by waiting.
+func (r Databases) await(ctx context.Context, i domain.Instance, id string, limit time.Duration, done func(*nexusv1.Vm) (bool, error)) (*nexusv1.Vm, error) {
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	for {
-		ready, err := r.answers(ctx, vm, port)
-		if ready {
-			return nil
+		vm, err := r.instance(ctx, i)
+		switch {
+		case err != nil && !errors.Is(err, domain.ErrUnavailable):
+			return nil, err
+		case err == nil && (vm == nil || vm.GetId() != id):
+			return nil, fmt.Errorf("instance %d is gone: %w", i.Epoch, domain.ErrStale)
+		case err == nil:
+			if ok, err := done(vm); ok || err != nil {
+				return vm, err
+			}
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("the database doesn't answer: %w", errors.Join(domain.ErrUnavailable, err))
+			return nil, fmt.Errorf("instance %d isn't done in time: %w", i.Epoch, errors.Join(domain.ErrUnavailable, err))
 		case <-time.After(readyPoll):
 		}
 	}
 }
 
-// credentialSQL has the server read the password from its file, so that it is in
-// no command, no log and no error. role needs no quoting: domain.DatabaseSpec
-// only takes lowercase letters, digits and underscores.
-func credentialSQL(role, file string) string {
-	return strings.NewReplacer("{role}", role, "{file}", file).Replace(`
-DO $starport$
-DECLARE password text := rtrim(pg_read_file('{file}'), E'\r\n');
-BEGIN
-	IF password = '' THEN
-		RAISE EXCEPTION 'the password is empty';
-	END IF;
-	PERFORM set_config('password_encryption', 'scram-sha-256', true);
-	IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '{role}') THEN
-		CREATE ROLE {role};
-	END IF;
-	BEGIN
-		EXECUTE format('ALTER ROLE {role} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD %L', password);
-	EXCEPTION WHEN OTHERS THEN
-		RAISE EXCEPTION 'the password was not accepted';
-	END;
-	-- The image gave this password to the superuser as well.
-	EXECUTE format('ALTER ROLE %I PASSWORD NULL', current_user);
-	ALTER DATABASE {role} OWNER TO {role};
-END
-$starport$`)
-}
-
-// disconnectSQL ends the sessions that were opened with an older password.
-func disconnectSQL(role string) string {
-	return `SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE usename = '` + role + `'`
-}
-
-func psql(port int32, sql ...string) []string {
-	cmd := []string{"psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-h", socket, "-p", strconv.Itoa(int(port)), "-U", "postgres", "-d", "postgres"}
-	for _, s := range sql {
-		cmd = append(cmd, "-c", s)
-	}
-	return cmd
-}
-
-func (r Databases) mustExec(ctx context.Context, i domain.Instance, otherwise error, cmd ...string) error {
+// Check implements domain.DatabaseRuntime. Only a normal end with exit code 0 says that
+// all was read.
+func (r Databases) Check(ctx context.Context, i domain.Instance) error {
 	vm, err := r.instance(ctx, i)
 	if err != nil {
 		return err
@@ -344,24 +380,14 @@ func (r Databases) mustExec(ctx context.Context, i domain.Instance, otherwise er
 	if vm == nil {
 		return fmt.Errorf("instance %d is gone: %w", i.Epoch, domain.ErrUnavailable)
 	}
-	ok, err := r.exec(ctx, vm.GetId(), cmd...)
-	if err == nil && !ok {
-		err = fmt.Errorf("%s failed: %w", cmd[0], otherwise)
+	vm, err = r.await(ctx, i, vm.GetId(), checkTimeout, func(vm *nexusv1.Vm) (bool, error) { return vm.GetState() == "stopped", nil })
+	if err != nil {
+		return err
 	}
-	return err
-}
-
-// SetCredential implements domain.DatabaseRuntime.
-func (r Databases) SetCredential(ctx context.Context, i domain.Instance) error {
-	// An instance that restarted has no password file any more, and only a new one
-	// gets it: that is ErrStale.
-	return r.mustExec(ctx, i, domain.ErrStale, psql(i.Spec.Port, credentialSQL(i.Spec.Role, secretsPath+passwordFile), disconnectSQL(i.Spec.Role))...)
-}
-
-// Check implements domain.DatabaseRuntime. A dump reads every row there is.
-func (r Databases) Check(ctx context.Context, i domain.Instance) error {
-	return r.mustExec(ctx, i, domain.ErrUnhealthy,
-		"pg_dump", "-h", socket, "-p", strconv.Itoa(int(i.Spec.Port)), "-U", "postgres", "-d", i.Spec.Role, "-f", "/dev/null")
+	if vm.LastExitCode == nil || vm.GetLastExitCode() != 0 || vm.GetExitReason() != "exited" {
+		return fmt.Errorf("%s: %w", ending(vm), domain.ErrUnhealthy)
+	}
+	return nil
 }
 
 // Fence implements domain.DatabaseRuntime. Whatever isn't certain is

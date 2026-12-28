@@ -42,6 +42,17 @@ type DatabaseSpec struct {
 	Backup        BackupPolicy    `json:"backup_policy,omitzero"`
 }
 
+// readyPort is where the VM of a database says that it is ready.
+const readyPort = 15432
+
+// ReadyPort returns a port that PostgreSQL doesn't have.
+func (d DatabaseSpec) ReadyPort() int32 {
+	if d.Port == readyPort {
+		return readyPort + 1
+	}
+	return readyPort
+}
+
 // BackupPolicy says when Starport makes a backup by itself. The zero value
 // means never.
 type BackupPolicy struct {

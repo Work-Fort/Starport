@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: Apache-2.0
+# PostgreSQL for the databases that Starport manages. Build it with
+#   docker build -f Dockerfile.postgres --build-arg PG_MAJOR=17 .
+ARG PG_MAJOR=17
+
+FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS build
+# Go needs git for modules it fetches from their repository instead of the proxy.
+RUN apk add --no-cache git ca-certificates
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+ARG TARGETOS
+ARG TARGETARCH
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath \
+    -ldflags "-s -w" -o /out/starport-pg ./cmd/starport-pg
+
+FROM postgres:${PG_MAJOR}-bookworm
+COPY --from=build /out/starport-pg /usr/local/bin/starport-pg
+# It starts as root to make the data directory, and then runs as postgres (999) for good.
+USER root
+STOPSIGNAL SIGTERM
+ENTRYPOINT ["starport-pg"]
+CMD []

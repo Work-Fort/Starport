@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -17,7 +18,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
+
+	"github.com/Work-Fort/Starport/internal/infra/pgentry"
 )
 
 type dbVM struct {
@@ -42,7 +44,7 @@ type fakeDrive struct {
 
 type fakeSnapshot struct{ id, name, drive, dir string }
 
-// dbNexus also has drives, snapshots and commands. It answers like Nexus and outlives the service. It never lets two VMs
+// dbNexus also has drives and snapshots, and runs no commands in a VM. It answers like Nexus and outlives the service. It never lets two VMs
 // write to a drive, and reports whoever tries.
 type dbNexus struct {
 	t         *testing.T
@@ -60,9 +62,16 @@ type dbNexus struct {
 	loseAt    int // the answer to this change is lost
 	down      bool
 	conflicts int      // how often a second writer was refused
-	execs     []string // commands that were run
-	fail      func(cmd []string) bool
-	postgres  *binaries // nil: commands only pretend
+	requests  []string // what was asked for, without bodies
+	// fail has the entrypoint of a database fail in this mode, serve or verify.
+	fail func(mode string) bool
+	// verified is what is said of the end of a verify that succeeded; nil: the truth.
+	verified obj
+	// keeps changes what this Nexus says of a VM, as another version of it may.
+	keeps func(vm obj)
+	// denies refuses a request.
+	denies   func(r *http.Request) bool
+	postgres *binaries // nil: databases only pretend
 }
 
 func startNexus(t *testing.T) (*dbNexus, string) {
@@ -98,13 +107,37 @@ func (n *dbNexus) drive(ref string) *fakeDrive {
 	return nil
 }
 
-func (v *dbVM) json() obj {
-	out := obj{"id": v.id, "name": v.body["name"], "state": v.state, "labels": v.labels, "ip": v.ip, "env": v.env, "network_id": v.body["network_id"], "endpoints": v.endpoints, "project_id": v.body["project_id"]}
+func (n *dbNexus) json(v *dbVM) obj {
+	if code, ended := v.server.ended(); ended && v.state == "running" {
+		v.state, v.exit = "stopped", ending(code)
+	}
+	out := obj{"restart_policy": v.body["restart_policy"], "id": v.id, "name": v.body["name"], "state": v.state, "labels": v.labels, "ip": v.ip, "env": v.env, "network_id": v.body["network_id"], "endpoints": v.endpoints, "project_id": v.body["project_id"]}
 	if v.started > 0 {
 		out["started_at"] = "2026-01-01T00:00:00Z"
 	}
+	if check, ok := v.body["health_check"].(obj); ok {
+		out["health_check"] = check
+		if v.state == "running" {
+			health := "healthy"
+			if v.server != nil && !v.server.ready(check) {
+				health = "starting"
+			}
+			out["health"] = obj{"state": health}
+		}
+	}
 	maps.Copy(out, v.exit)
+	if n.keeps != nil {
+		n.keeps(out)
+	}
 	return out
+}
+
+// ending is what Nexus says of a VM that ended by itself.
+func ending(code int) obj {
+	if code == 0 {
+		return obj{"exit_reason": "exited", "last_exit_code": 0}
+	}
+	return obj{"exit_reason": "crashed", "last_exit_code": code}
 }
 
 func (d *fakeDrive) json() obj {
@@ -125,8 +158,15 @@ func (n *dbNexus) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var in obj
 	_ = json.NewDecoder(r.Body).Decode(&in) // not every request has a body
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/v1/"), "/")
-	status, out := n.answer(r, parts, in)
-	if r.Method != http.MethodGet && parts[len(parts)-1] != "exec" && status < 300 {
+	n.requests = append(n.requests, r.Method+" "+r.URL.Path)
+	if parts[len(parts)-1] == "exec" {
+		n.t.Errorf("a command is run in a VM: %s", r.URL.Path)
+	}
+	status, out := refuse(403, "")
+	if n.denies == nil || !n.denies(r) {
+		status, out = n.answer(r, parts, in)
+	}
+	if r.Method != http.MethodGet && status < 300 {
 		if n.changes++; n.changes == n.loseAt {
 			panic(http.ErrAbortHandler) // it was done, and nobody hears of it
 		}
@@ -191,10 +231,10 @@ func (n *dbNexus) answer(r *http.Request, parts []string, in obj) (int, any) {
 			n.keys[key] = name
 		}
 		if route == "keyed vms" {
-			return 201, obj{"vm": n.vms[name].json(), "revision": "1"}
+			return 201, obj{"vm": n.json(n.vms[name]), "revision": "1"}
 		}
 		return 201, obj{"drive": n.drives[name].json(), "revision": "1"}
-	case "GET vms", "DELETE vms", "PATCH vms/env", "POST vms/start", "POST vms/stop", "POST vms/exec":
+	case "GET vms", "DELETE vms", "PATCH vms/env", "POST vms/start", "POST vms/stop":
 		if len(parts) == 1 {
 			return 200, n.list()
 		}
@@ -241,7 +281,7 @@ func (n *dbNexus) answer(r *http.Request, parts []string, in obj) (int, any) {
 		d := n.drive(in["drive"].(string))
 		if vm := n.vm(d.vm); vm != nil && vm.server != nil {
 			// Copying files isn't atomic, so nothing should change meanwhile.
-			vm.server.run(n.t, "psql", "-h", vm.server.socket, "-p", strconv.Itoa(vm.server.port), "-U", "postgres", "-c", "CHECKPOINT")
+			vm.server.run(n.t, "psql", "-h", vm.server.config.Socket, "-p", strconv.Itoa(vm.server.config.Port), "-U", "postgres", "-c", "CHECKPOINT")
 		}
 		s := &fakeSnapshot{id: n.id("snap_"), name: in["name"].(string), drive: d.id, dir: n.dir()}
 		n.copy(d.dir, s.dir)
@@ -263,7 +303,7 @@ func (n *dbNexus) answer(r *http.Request, parts []string, in obj) (int, any) {
 func (n *dbNexus) list() []obj {
 	list := append([]obj{}, n.foreign...)
 	for _, vm := range n.vms {
-		list = append(list, vm.json())
+		list = append(list, n.json(vm))
 	}
 	return list
 }
@@ -299,8 +339,22 @@ func (n *dbNexus) answerVM(route string, vm *dbVM, in obj) (int, any) {
 		vm.started++
 		vm.told = vm.env
 		vm.secrets, _ = in["secret_files"].([]any)
-		if d := n.driveOf(vm); d != nil && n.postgres != nil {
+		mode, _ := vm.env["STARPORT_DB_MODE"].(string)
+		d := n.driveOf(vm)
+		switch {
+		case mode == "":
+		case d == nil:
+			n.t.Errorf("VM %s starts without a drive", vm.id)
+		case len(vm.secrets) != 1:
+			n.t.Errorf("VM %s starts with %d secret files", vm.id, len(vm.secrets))
+		case n.fail != nil && n.fail(mode):
+			vm.state, vm.exit = "stopped", ending(1)
+		case mode == "verify" && n.verified != nil:
+			vm.state, vm.exit = "stopped", n.verified
+		case n.postgres != nil:
 			vm.server = n.postgres.start(n.t, d.dir, vm)
+		case mode == "verify":
+			vm.state, vm.exit = "stopped", ending(0)
 		}
 		return 204, nil
 	case "POST vms/stop":
@@ -309,24 +363,8 @@ func (n *dbNexus) answerVM(route string, vm *dbVM, in obj) (int, any) {
 			vm.server.stop()
 			vm.server = nil
 		}
-	case "POST vms/exec":
-		var cmd []string
-		for _, arg := range in["cmd"].([]any) {
-			cmd = append(cmd, arg.(string))
-		}
-		n.execs = append(n.execs, strings.Join(cmd, " "))
-		if vm.state != "running" {
-			return refuse(409, "")
-		}
-		code := 0
-		if n.fail != nil && n.fail(cmd) {
-			code = 1
-		} else if n.postgres != nil {
-			code = vm.server.exec(n.t, cmd)
-		}
-		return 200, obj{"exit_code": code, "stdout": "", "stderr": ""}
 	}
-	return 200, vm.json()
+	return 200, n.json(vm)
 }
 
 // end has a VM end by itself.
@@ -357,7 +395,7 @@ func (n *dbNexus) dir() string {
 	if n.postgres == nil {
 		return ""
 	}
-	return filepath.Join(n.t.TempDir(), "data")
+	return filepath.Join(n.t.TempDir(), "drive")
 }
 
 func (n *dbNexus) copy(from, to string) {
@@ -366,10 +404,10 @@ func (n *dbNexus) copy(from, to string) {
 		if err := os.CopyFS(to, os.DirFS(from)); err != nil {
 			n.t.Error(err)
 		}
-		if err := os.Chmod(to, 0o700); err != nil { // the server insists on it
+		if err := os.Chmod(filepath.Join(to, "17/data"), 0o700); err != nil { // the server insists on it
 			n.t.Error(err)
 		}
-		if err := os.Remove(filepath.Join(to, "postmaster.pid")); err != nil && !os.IsNotExist(err) {
+		if err := os.Remove(filepath.Join(to, "17/data/postmaster.pid")); err != nil && !os.IsNotExist(err) {
 			n.t.Error(err)
 		}
 	}
@@ -391,44 +429,98 @@ func findPostgres(t *testing.T) *binaries {
 	return &binaries{filepath.Dir(found[len(found)-1])}
 }
 
-// server is what the PostgreSQL image does with a drive and a password file.
+// server runs what is in the PostgreSQL image, in this process instead of a VM.
 type server struct {
-	bin, data, socket, secrets string
-	port                       int
-	cmd                        *exec.Cmd
+	bin    string
+	config pgentry.Config
+	cancel context.CancelFunc
+	done   chan struct{} // closed when it has ended, with err
+	err    error
 }
 
-func (b *binaries) start(t *testing.T, data string, vm *dbVM) *server {
-	l, err := net.Listen("tcp4", "127.0.0.1:0")
+// ports returns ports of this host that are free now.
+func ports(t *testing.T, n int) (free []int) {
+	for range n {
+		l, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Error(err)
+			return make([]int, n)
+		}
+		defer l.Close() //nolint:errcheck // it was only to find the port
+		free = append(free, l.Addr().(*net.TCPAddr).Port)
+	}
+	return free
+}
+
+func (b *binaries) start(t *testing.T, drive string, vm *dbVM) *server {
+	c, err := pgentry.FromEnv(func(name string) string { v, _ := vm.env[name].(string); return v })
 	if err != nil {
 		t.Error(err)
 		return nil
 	}
-	port := l.Addr().(*net.TCPAddr).Port
-	_ = l.Close()
 	dir, err := os.MkdirTemp("", "sp") // a socket's path has to be short
 	if err != nil {
 		t.Error(err)
 		return nil
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	s := &server{bin: b.dir, data: data, socket: dir, secrets: dir + "/", port: port}
-	for _, f := range vm.secrets {
-		file := f.(obj)
-		if err := os.WriteFile(s.secrets+file["name"].(string), decode64(t, file["content_b64"].(string)), 0o600); err != nil {
-			t.Error(err)
+	file := vm.secrets[0].(obj)
+	c.Secret = filepath.Join(dir, file["name"].(string))
+	if err := os.WriteFile(c.Secret, decode64(t, file["content_b64"].(string)), 0o600); err != nil {
+		t.Error(err)
+	}
+	if err := os.MkdirAll(drive, 0o700); err != nil {
+		t.Error(err)
+	}
+	log, err := os.OpenFile(drive+".log", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Error(err)
+		return nil
+	}
+	free := ports(t, 2)
+	c.Port, c.ReadyPort = free[0], free[1]
+	c.Mount, c.Socket, c.Programs, c.Log = drive, filepath.Join(dir, "s"), b.dir, log
+	c.UID, c.GID, c.LocalAuth, c.Listen = os.Getuid(), os.Getgid(), "trust", "127.0.0.1"
+	c.CheckMount = func(string) error { return nil }
+	c.InitOptions = []string{"--no-sync"}
+	c.Options = []string{"-c", "fsync=off", "-c", "log_min_messages=info", "-c", "log_statement=all", "-c", "autovacuum=off"}
+	ctx, cancel := context.WithCancel(context.Background())
+	s := &server{bin: b.dir, config: c, cancel: cancel, done: make(chan struct{})}
+	go func() {
+		defer log.Close() //nolint:errcheck // a test
+		if s.err = pgentry.Run(ctx, c); s.err != nil {
+			_, _ = fmt.Fprintln(log, s.err)
 		}
-	}
-	env := vm.body["env"].(obj)
-	if _, err := os.Stat(data); os.IsNotExist(err) {
-		file := s.secrets + strings.TrimPrefix(env["POSTGRES_PASSWORD_FILE"].(string), "/run/nexus/secrets/")
-		s.run(t, "initdb", "-D", data, "-U", "postgres", "--auth-local=trust", "--auth-host=scram-sha-256", "--pwfile="+file, "--no-sync")
-		s.launch(t)
-		s.run(t, "createdb", "-h", s.socket, "-p", strconv.Itoa(port), "-U", "postgres", env["POSTGRES_DB"].(string))
-		return s
-	}
-	s.launch(t)
+		close(s.done)
+	}()
 	return s
+}
+
+// ended returns the exit code if it has ended.
+func (s *server) ended() (code int, ended bool) {
+	if s == nil {
+		return 0, false
+	}
+	select {
+	case <-s.done:
+		if s.err != nil {
+			code = 1
+		}
+		return code, true
+	default:
+		return 0, false
+	}
+}
+
+// ready asks as Nexus does.
+func (s *server) ready(check obj) bool {
+	path := check["http"].(obj)["path"].(string)
+	res, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d%s", s.config.ReadyPort, path))
+	if err != nil {
+		return false
+	}
+	defer res.Body.Close() //nolint:errcheck // only read from
+	return res.StatusCode == http.StatusOK
 }
 
 func (s *server) run(t *testing.T, name string, args ...string) {
@@ -437,66 +529,14 @@ func (s *server) run(t *testing.T, name string, args ...string) {
 	}
 }
 
-func (s *server) launch(t *testing.T) {
-	s.cmd = exec.Command(filepath.Join(s.bin, "postgres"), "-D", s.data, "-k", s.socket, "-p", strconv.Itoa(s.port), "-c", "listen_addresses=127.0.0.1", "-c", "log_min_messages=info", "-c", "log_statement=all", "-c", "autovacuum=off")
-	log, err := os.OpenFile(s.log(), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		t.Error(err)
-		return
-	}
-	defer log.Close() //nolint:errcheck // the server has its own handle
-	s.cmd.Stdout, s.cmd.Stderr = log, log
-	if err := s.cmd.Start(); err != nil {
-		t.Error(err)
-		return
-	}
-	for range 100 {
-		if exec.Command(filepath.Join(s.bin, "pg_isready"), "-q", "-h", s.socket, "-p", strconv.Itoa(s.port)).Run() == nil {
-			return
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	text, _ := os.ReadFile(s.log())
-	t.Errorf("PostgreSQL doesn't start:\n%s", text)
-}
-
-func (s *server) log() string { return s.data + ".log" }
-
-// exec runs a command as if the server had its usual paths and port.
-func (s *server) exec(t *testing.T, cmd []string) int {
-	args := slices.Clone(cmd[1:])
-	for i := range args {
-		args[i] = strings.ReplaceAll(args[i], "/run/nexus/secrets/", s.secrets)
-		args[i] = strings.ReplaceAll(args[i], "/var/run/postgresql", s.socket)
-		if i > 0 && args[i-1] == "-p" {
-			args[i] = strconv.Itoa(s.port)
-		}
-	}
-	out, err := exec.Command(filepath.Join(s.bin, cmd[0]), args...).CombinedOutput()
-	if err != nil {
-		t.Logf("%s: %v\n%s", cmd[0], err, out)
-		return 1
-	}
-	return 0
-}
-
 func (s *server) stop() {
-	if s == nil || s.cmd == nil || s.cmd.Process == nil {
-		return
+	if s != nil {
+		s.cancel()
+		<-s.done
 	}
-	_ = s.cmd.Process.Signal(os.Interrupt)
-	done := make(chan struct{})
-	go func() { _ = s.cmd.Wait(); close(done) }()
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second):
-		_ = s.cmd.Process.Kill()
-		<-done
-	}
-	s.cmd = nil
 }
 
 // url signs role in over TCP, as an app does.
 func (s *server) url(role, password string) string {
-	return fmt.Sprintf("postgres://%s:%s@127.0.0.1:%d/%s?sslmode=disable", role, password, s.port, role)
+	return fmt.Sprintf("postgres://%s:%s@127.0.0.1:%d/%s?sslmode=disable", role, password, s.config.Port, s.config.Role)
 }
