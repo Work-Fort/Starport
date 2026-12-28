@@ -12,7 +12,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -356,7 +355,7 @@ func (c *cloud) step() error {
 		}
 	}
 	c.data.mu.Unlock()
-	c.clock = c.clock.Add(time.Minute)
+	c.clock = c.clock.Add(110 * time.Second)
 	return err
 }
 
@@ -364,7 +363,7 @@ func (c *cloud) step() error {
 func (c *cloud) steady() (err error) {
 	quiet := 0
 	c.clock = time.Now() // the store records the real time
-	for n := 0; n < 80 && quiet < 6; n++ {
+	for n := 0; n < 50 && quiet < 4; n++ {
 		before := c.count()
 		err = c.step()
 		if quiet++; c.count() != before {
@@ -493,26 +492,16 @@ func pinsOf(d, was string, more map[string]string) map[string]string {
 	return out
 }
 
-// life is the whole life of an installation.
-func life(c *cloud) {
-	c.install(full("a", backend("cache", "a")))
-	_ = c.steady()
-	c.expect("deploy", "a")
-	first := c.api(200, "ann", "GET", c.path, nil)["active_revision_id"]
-	c.expectPins(pinsOf("a", "", map[string]string{"cache/wiki.component.cache.deployed": "a"}))
-	c.post("/rollouts", "r", obj{"release": full("b")})
-	_ = c.steady()
-	c.expect("rollout", "b")
-	c.expectPins(pinsOf("b", "a", map[string]string{"cache/wiki.component.cache.rollback": "a"}))
-	c.post("/rollbacks", "b", obj{"revision_id": first})
-	_ = c.steady()
-	c.expect("rollback", "a")
-	c.post("/stop", "s", nil)
-	_ = c.steady()
-	c.expect("stop", "")
-	c.post("/start", "s", nil)
-	_ = c.steady()
-	c.expect("start", "a")
+// phases runs one after the other, each until nothing changes any more. Once Starport
+// was cut off the rest is left out, except for the uninstall at the end: it shows
+// whether anything was forgotten.
+func (c *cloud) phases(each ...func()) {
+	for _, phase := range each {
+		phase()
+		if c.cutAt > 0 && c.count() >= c.cutAt || c.Failed() {
+			break
+		}
+	}
 	c.post("/uninstall", "u", nil)
 	_ = c.steady()
 	c.expect("uninstall", "")
@@ -521,47 +510,93 @@ func life(c *cloud) {
 	if db := i["managed_database"].(obj); i["lifecycle_state"] != "INSTALLATION_LIFECYCLE_STATE_UNINSTALLED" || db["state"] != "DATABASE_STATE_RETAINED" || db["drive_ref"] == nil {
 		c.Errorf("uninstalled: %v", i)
 	}
-	c.data.mu.Lock()
-	defer c.data.mu.Unlock()
-	if jobs := len(slices.Collect(maps.Keys(c.data.vms))); jobs != 2 {
-		c.Errorf("%d migrations ran, want one for the deploy and one for the rollout", jobs)
+}
+
+func (c *cloud) active() any {
+	c.Helper()
+	return c.api(200, "ann", "GET", c.path, nil)["active_revision_id"]
+}
+
+func (c *cloud) migrations(want int) {
+	c.Helper()
+	runs, _ := c.api(200, "ann", "GET", c.path+"/jobs", nil)["job_runs"].([]any)
+	if len(runs) != want || runs[0].(obj)["state"] != "ONE_SHOT_JOB_STATE_SUCCEEDED" {
+		c.Errorf("want %d jobs: %v", want, runs)
 	}
+}
+
+// life is the whole life of an installation.
+func life(c *cloud) {
+	var first any
+	c.phases(func() {
+		c.install(full("a", backend("cache", "a")))
+		_ = c.steady()
+		c.expect("deploy", "a")
+		c.expectPins(pinsOf("a", "", map[string]string{"cache/wiki.component.cache.deployed": "a"}))
+		first = c.active()
+	}, func() {
+		c.post("/rollouts", "r", obj{"release": full("b")})
+		_ = c.steady()
+		c.expect("rollout", "b")
+		c.expectPins(pinsOf("b", "a", map[string]string{"cache/wiki.component.cache.rollback": "a"}))
+		c.migrations(2)
+	}, func() {
+		c.post("/rollbacks", "b", obj{"revision_id": first})
+		_ = c.steady()
+		c.expect("rollback", "a")
+		c.migrations(2)
+	}, func() {
+		c.post("/stop", "s", nil)
+		_ = c.steady()
+		c.expect("stop", "")
+	}, func() {
+		c.post("/start", "s", nil)
+		_ = c.steady()
+		c.expect("start", "a")
+		c.migrations(2)
+	})
 }
 
 // data is what is done with a database, from the first backup to a restore from
 // before the present password.
 func data(c *cloud) {
-	c.install(full("a"))
-	_ = c.steady()
-	first := c.api(200, "ann", "GET", c.path, nil)["active_revision_id"]
-	c.post("/database/backups", "b", nil)
-	_ = c.steady()
-	c.expect("backup", "a")
-	backups := c.api(200, "ann", "GET", c.path+"/database/backups", nil)["backups"].([]any)
-	if len(backups) != 1 || backups[0].(obj)["state"] != "DATABASE_BACKUP_STATE_COMPLETED" {
-		c.Fatalf("backups: %v", backups)
-	}
-	c.post("/database/rotate-credentials", "r", obj{"credential_version": "v2"})
-	_ = c.steady()
-	c.expect("rotation", "a")
-	c.ended("SUCCEEDED", "")
-	i := c.api(200, "ann", "GET", c.path, nil)
-	generation, _ := strconv.Atoi(i["generation"].(string))
-	c.refused(409, "ROLLBACK_BLOCKED", "ann", c.path+"/rollbacks", obj{"idempotency_key": "x", "expected_generation": generation, "revision_id": first})
-	c.post("/database/restore", "s", obj{"backup_id": backups[0].(obj)["backup_id"], "target_name": "again"})
-	_ = c.steady()
-	c.drives = 2 // the one before is kept
-	c.expect("restore", "a")
-	c.ended("SUCCEEDED", "")
-	file := []obj{{"filename": "db-password", "ref_id": "sec_db", "version": "v2", "uid": 1000}}
-	c.post("/jobs", "j", obj{"purpose": "ONE_SHOT_JOB_PURPOSE_AD_HOC_BOOTSTRAP", "job": obj{"name": "seed", "image": obj{"factory_repository_id": "migrate", "digest": digest("b")},
-		"resources": obj{"cores": 1, "memory_mib": 256}, "secret_files": file, "max_duration_sec": 3600}})
-	_ = c.steady()
-	c.expect("job", "a")
-	c.ended("SUCCEEDED", "")
-	if runs := c.api(200, "ann", "GET", c.path+"/jobs", nil)["job_runs"].([]any); len(runs) != 2 || runs[0].(obj)["state"] != "ONE_SHOT_JOB_STATE_SUCCEEDED" {
-		c.Errorf("job runs: %v", runs)
-	}
+	var first any
+	var backup any
+	c.phases(func() {
+		c.install(full("a"))
+		_ = c.steady()
+		first = c.active()
+		c.post("/database/backups", "b", nil)
+		_ = c.steady()
+		c.expect("backup", "a")
+		backups := c.api(200, "ann", "GET", c.path+"/database/backups", nil)["backups"].([]any)
+		if len(backups) != 1 || backups[0].(obj)["state"] != "DATABASE_BACKUP_STATE_COMPLETED" {
+			c.Fatalf("backups: %v", backups)
+		}
+		backup = backups[0].(obj)["backup_id"]
+	}, func() {
+		c.post("/database/rotate-credentials", "r", obj{"credential_version": "v2"})
+		_ = c.steady()
+		c.expect("rotation", "a")
+		c.ended("SUCCEEDED", "")
+		generation, _ := strconv.Atoi(c.api(200, "ann", "GET", c.path, nil)["generation"].(string))
+		c.refused(409, "ROLLBACK_BLOCKED", "ann", c.path+"/rollbacks", obj{"idempotency_key": "x", "expected_generation": generation, "revision_id": first})
+		c.migrations(1)
+	}, func() {
+		c.post("/database/restore", "s", obj{"backup_id": backup, "target_name": "again"})
+		_ = c.steady()
+		c.drives = 2 // the one before is kept
+		c.expect("restore", "a")
+		c.ended("SUCCEEDED", "")
+	}, func() {
+		file := []obj{{"filename": "db-password", "ref_id": "sec_db", "version": "v2", "uid": 1000}}
+		c.post("/jobs", "j", obj{"purpose": "ONE_SHOT_JOB_PURPOSE_AD_HOC_BOOTSTRAP", "job": obj{"name": "seed", "image": obj{"factory_repository_id": "migrate", "digest": digest("b")},
+			"resources": obj{"cores": 1, "memory_mib": 256}, "secret_files": file, "max_duration_sec": 3600}})
+		_ = c.steady()
+		c.expect("job", "a")
+		c.ended("SUCCEEDED", "")
+		c.migrations(2)
+	})
 }
 
 // TestStarportCanEndAfterEveryChange cuts Starport off after each change that it makes

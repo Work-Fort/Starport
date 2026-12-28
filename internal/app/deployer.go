@@ -519,6 +519,13 @@ func (d *Deployer) settlePins(ctx context.Context, i domain.Installation, active
 		return err
 	}
 	plan := domain.SettlePins(active, held, d.now())
+	if !i.UninstalledAt.IsZero() { // no job runs any more; only the database is kept
+		for _, h := range held {
+			if h.Subject == domain.SubjectAdHocJob {
+				plan.Remove = append(plan.Remove, h)
+			}
+		}
+	}
 	if len(plan.Keep)+len(plan.Remove) == 0 {
 		return nil
 	}

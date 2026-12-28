@@ -96,7 +96,9 @@ func TestContractRequests(t *testing.T) {
 	c.factory.images["repo_api@"+digest("e")] = true
 	c.revoke(func(o *domain.Operator) {
 		o.Grants = append(o.Grants, domain.Grant{Principal: "user:ann", ProjectID: "prj_a", Permission: domain.PermissionPublishExternal})
+		o.SecretGrants = append(o.SecretGrants, domain.SecretGrant{Principal: "user:ann", Ref: "sec_db2"})
 		e := &o.Enrollments[0]
+		e.Secrets = append(e.Secrets, "sec_db2")
 		e.Jobs = nil
 		for _, version := range []string{"ver_0", "ver_1", "ver_2"} {
 			c.write("secrets/sec_tls/"+version, "hunter2-tls")

@@ -449,10 +449,15 @@ func TestOperatorDocument(t *testing.T) {
 			t.Errorf("accepted %s", bad)
 		}
 	}
+	readme, err := os.ReadFile("../../README.md")
+	must(t, err)
+	_, example, _ := strings.Cut(string(readme), "```json\n")
+	example, _, _ = strings.Cut(example, "```")
+	must(t, apply(strings.ReplaceAll(example, "<digest>", strings.Repeat("a", 64))))
 	s, err := sqlstore.Open(t.Context(), db)
 	must(t, err)
 	defer func() { must(t, s.Close()) }()
-	if got, err := s.Settings(t.Context()); err != nil || got.FactoryURL != "https://factory.example" {
+	if got, err := s.Settings(t.Context()); err != nil || got.PylonURL != "https://pylon.example" || got.FactoryURL != "https://factory.example" {
 		t.Errorf("got %+v, %v", got, err)
 	}
 }
