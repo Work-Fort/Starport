@@ -978,7 +978,8 @@ func TestARevokedSlotRetiresItsCertificate(t *testing.T) {
 }
 
 // TestStarportCanEndWhileItEnrolls is TestStarportCanEndAfterEveryChange for apps with
-// a certificate. No key is left, and none is used by two VMs.
+// a certificate. No key is left, and none is used by two VMs. It only cuts after what
+// has to do with keys, and the VMs that have them: the other test has the rest.
 func TestStarportCanEndWhileItEnrolls(t *testing.T) {
 	run := func(a *appCloud) {
 		a.phases(func() {
@@ -994,16 +995,20 @@ func TestStarportCanEndWhileItEnrolls(t *testing.T) {
 			a.Errorf("%d drives are left", len(a.node.drives))
 		}
 	}
-	total := 0
+	var cuts []int
 	t.Run("whole", func(t *testing.T) {
 		a := newAppCloud(t, filepath.Join(t.TempDir(), "starport.db"))
 		run(a)
-		total = a.count()
+		for i, change := range a.changes {
+			if strings.Contains(change, "drv_key") || strings.Contains(change, "/v1/keyed/") || strings.HasPrefix(change, "DELETE /v1/vms") || change == "PATCH endpoint" {
+				cuts = append(cuts, i+1)
+			}
+		}
 	})
-	if total < 30 {
-		t.Fatalf("only %d changes", total)
+	if len(cuts) < 15 {
+		t.Fatalf("only %d changes", len(cuts))
 	}
-	for n := 1; n <= total; n++ {
+	for _, n := range cuts {
 		t.Run(strconv.Itoa(n), func(t *testing.T) {
 			t.Parallel()
 			dbtest.Each(t, func(t *testing.T, db string) {

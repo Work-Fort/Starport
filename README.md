@@ -175,6 +175,8 @@ For a [certificate](#certificates-for-apps), an ingress slot also has:
 - Starport connects to the app before it gets traffic, so the node must admit
   Starport's address. It admits none but the `proxy_sources`, so Starport has to connect
   from one of those.
+- Nexus gives the key the mode `0600` and its own user, so the app needs an entrypoint that
+  can read it.
 - The slot's front port must be `https`. Roll out again after a change of these fields.
 
 A `principal` is `user:<sub>`, the subject of a token, or `mtls:<name>`, the name in a
