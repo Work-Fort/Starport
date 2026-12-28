@@ -100,11 +100,11 @@ func (u *UpstreamTLS) prepare(ctx context.Context, op domain.OperationID, unit d
 	if e, err = u.of(ctx, unit, slot.Name); err != nil {
 		return err
 	}
+	if u.now().After(e.CreatedAt.Add(enrollTimeout)) {
+		return domain.ErrStartupTimeout // another rollout gets another enrollment
+	}
 	if e.Status == domain.UpstreamUnknown {
 		return fmt.Errorf("it isn't known whether the CA issued a certificate: %w", domain.ErrUnavailable)
-	}
-	if u.now().After(e.CreatedAt.Add(enrollTimeout)) {
-		return domain.ErrStartupTimeout
 	}
 	return domain.ErrNotReady
 }

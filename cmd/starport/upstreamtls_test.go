@@ -345,7 +345,7 @@ type appCloud struct {
 func newAppCloud(t *testing.T, db string) *appCloud {
 	a := &appCloud{ca: catest.New(t), second: &gateway{}}
 	a.cloud = newCloud(t, db, func(c *cloud) {
-		c.service.ca = &stepca.Config{URL: a.ca.URL, Provisioner: catest.Provisioner, Root: a.ca.RootFile, Cert: a.ca.Cert, Key: a.ca.Key}
+		c.ca = &stepca.Config{URL: a.ca.URL, Provisioner: catest.Provisioner, Root: a.ca.RootFile, Cert: a.ca.Cert, Key: a.ca.Key}
 		c.node = &appNode{cloud: c, profiles: []string{"another", appProfile}, drives: map[string]*keyDrive{}, keys: map[string]string{}}
 		c.nexus.listen = c.node.listen
 		url := c.pylon.route["url"]
@@ -725,26 +725,34 @@ func TestAnUnknownOutcome(t *testing.T) {
 	})
 }
 
-func TestAnUnknownOutcomeHoldsTheTraffic(t *testing.T) {
+func TestAnUnknownOutcomeEndsTheRollout(t *testing.T) {
 	eachAppCloud(t, func(a *appCloud) {
 		was := a.pylon.serves()
 		a.ca.Behave(catest.Behave{Lose: true})
+		a.clock = time.Now()
 		a.post("/rollouts", "r", obj{"release": secure("b")})
+		for range 3 {
+			_ = a.step()
+		}
+		a.ended("BLOCKED", "UNAVAILABLE") // the outcome may still be found
 		for range 12 {
 			_ = a.step()
 			if a.pylon.serves() != was {
 				t.Fatalf("%q is served", a.pylon.serves())
 			}
 		}
+		_ = a.steady()
+		a.ended("FAILED", "COMPONENT_NOT_READY")
+		a.expect("failed", "a")
 		if a.ca.Signed() != 2 {
 			t.Errorf("%d were signed", a.ca.Signed())
 		}
 		a.ca.Behave(catest.Behave{})
-		a.post("/stop", "s", nil) // which ends that rollout
+		a.post("/rollouts", "again", obj{"release": secure("b")})
 		must(t, a.steady())
-		a.expect("stop", "")
-		if len(a.node.drives) > 0 {
-			t.Error("a key is left")
+		a.expect("again", "b")
+		if a.node.only().id != a.node.past[2] || a.ca.Signed() != 3 {
+			t.Error("the next rollout used an old enrollment")
 		}
 	})
 }
@@ -831,7 +839,9 @@ func TestOneStalePylonHoldsTheTraffic(t *testing.T) {
 	for name, spoil := range map[string]func(route obj){
 		"another name": func(r obj) { r["upstream"].(obj)["service_endpoint"].(obj)["tls_server_name"] = "b." + appSuffix },
 		"no name":      func(r obj) { delete(r["upstream"].(obj)["service_endpoint"].(obj), "tls_server_name") },
-		"another CA":   func(r obj) { r["upstream"].(obj)["service_endpoint"].(obj)["tls_ca_source"] = "UPSTREAM_CA_SOURCE_SYSTEM" },
+		"another CA": func(r obj) {
+			r["upstream"].(obj)["service_endpoint"].(obj)["tls_ca_source"] = "UPSTREAM_CA_SOURCE_SYSTEM"
+		},
 		"no CA":        func(r obj) { delete(r["upstream"].(obj)["service_endpoint"].(obj), "tls_ca_source") },
 		"no TLS":       func(r obj) { r["upstream"].(obj)["service_endpoint"].(obj)["protocol"] = "ROUTE_PROTOCOL_HTTP" },
 		"another host": func(r obj) { r["upstream"].(obj)["service_endpoint"].(obj)["preserve_host"] = false },
@@ -896,7 +906,9 @@ func TestAPylonThatDoesntAnswerHoldsTheTraffic(t *testing.T) {
 		}
 		a.trusted(false)
 		// What the others say still counts.
-		a.pylon.edit(func() { a.pylon.route["upstream"].(obj)["service_endpoint"].(obj)["tls_server_name"] = "b." + appSuffix })
+		a.pylon.edit(func() {
+			a.pylon.route["upstream"].(obj)["service_endpoint"].(obj)["tls_server_name"] = "b." + appSuffix
+		})
 		_ = a.steady()
 		if a.pylon.serves() != "" {
 			t.Errorf("%q is served over a route that doesn't fit", a.pylon.serves())
