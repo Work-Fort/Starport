@@ -22,7 +22,7 @@ func (n *fakeNexus) stranger(network obj) func(labels obj) {
 func (c *cloud) networks() (app, restore obj) {
 	c.Helper()
 	for name, n := range c.nexus.networks {
-		if strings.HasSuffix(name, "-restore") {
+		if strings.HasPrefix(name, "sp-rst-") {
 			restore = n
 		} else {
 			app = n

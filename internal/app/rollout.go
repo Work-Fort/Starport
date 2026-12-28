@@ -161,8 +161,10 @@ func (r *rollout) prepareData(ctx context.Context) error {
 func (r *rollout) moveTraffic(ctx context.Context) error {
 	release := r.target.Release
 	for _, in := range release.Ingress {
-		u := domain.Unit{InstallationID: r.i.ID, Generation: r.op.Generation, Component: in.Component,
-			Revision: r.target.ID, Name: unitName(r.i.ID, r.op.Generation, in.Component)}
+		u, err := r.unitOf(ctx, r.i.ID, r.op.Generation, r.target.ID, in.Component)
+		if err != nil {
+			return err
+		}
 		to, err := r.targetOf(ctx, u, in)
 		if err != nil {
 			return err
@@ -277,8 +279,11 @@ func (d *Deployer) settleIngress(ctx context.Context, i domain.Installation, act
 			return false, fmt.Errorf("the ingress can't be changed: %w", domain.ErrUnavailable)
 		}
 		approved = append(approved, in)
-		to, err := d.targetOf(ctx, domain.Unit{InstallationID: i.ID, Generation: i.Observed.Generation, Component: in.Component,
-			Revision: i.ActiveRevision, Name: unitName(i.ID, i.Observed.Generation, in.Component)}, in)
+		var to domain.IngressTarget
+		u, err := d.unitOf(ctx, i.ID, i.Observed.Generation, i.ActiveRevision, in.Component)
+		if err == nil {
+			to, err = d.targetOf(ctx, u, in)
+		}
 		if err != nil {
 			// Without the address nothing can be moved, but drift is still found.
 			safe = false

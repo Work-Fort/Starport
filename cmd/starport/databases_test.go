@@ -140,9 +140,9 @@ func newWorld(t *testing.T, path string) *world {
 // enrollment.
 func networksOf(app, quarantine string, id domain.InstallationID, n int) (obj, obj) {
 	sum := sha256.Sum256(fmt.Appendf(nil, "%q", []any{id}))
-	name := "starport-" + hex.EncodeToString(sum[:6])
-	return obj{"id": app, "name": name, "cidr": fmt.Sprintf("10.91.%d.0/24", n), "isolation": "strict", "vpn_expose": false, "firewall_rules": []any{}},
-		obj{"id": quarantine, "name": name + "-restore", "cidr": fmt.Sprintf("10.92.%d.0/24", n), "isolation": "strict", "vpn_expose": false, "firewall_rules": []any{}}
+	short := hex.EncodeToString(sum[:6])
+	return obj{"id": app, "name": "starport-" + short, "cidr": fmt.Sprintf("10.91.%d.0/24", n), "isolation": "strict", "vpn_expose": false, "firewall_rules": []any{}},
+		obj{"id": quarantine, "name": "sp-rst-" + short, "cidr": fmt.Sprintf("10.92.%d.0/24", n), "isolation": "strict", "vpn_expose": false, "firewall_rules": []any{}}
 }
 
 func (w *world) databases() nexus.Databases {

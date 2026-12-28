@@ -206,12 +206,27 @@ func short(parts ...any) string {
 	return hex.EncodeToString(sum[:6])
 }
 
+// Nexus takes names of up to 24 characters: a-z, 0-9 and, inside, hyphens.
+
 func networkName(id domain.InstallationID) string { return "starport-" + short(id) }
 
-func restoreNetworkName(id domain.InstallationID) string { return networkName(id) + "-restore" }
+func restoreNetworkName(id domain.InstallationID) string { return "sp-rst-" + short(id) }
 
 func unitName(id domain.InstallationID, generation int64, component string) string {
-	return strings.TrimRight(fmt.Sprintf("starport-%s-%.40s", short(id, generation, component), component), "-")
+	return strings.TrimRight(fmt.Sprintf("sp-%s-%.8s", short(id, generation, component), component), "-")
+}
+
+// unitOf returns the unit that serves component, under the name it was made with:
+// earlier versions of Starport named units differently.
+func (d *Deployer) unitOf(ctx context.Context, id domain.InstallationID, generation int64, revision domain.RevisionID, component string) (domain.Unit, error) {
+	u := domain.Unit{InstallationID: id, Generation: generation, Component: component, Revision: revision, Name: unitName(id, generation, component)}
+	units, err := d.store.Units(ctx, id)
+	for _, made := range units {
+		if made.Generation == generation && made.Component == component {
+			u.Name = made.Name
+		}
+	}
+	return u, err
 }
 
 // workloadKey identifies a unit with everything it is made from, also the versions

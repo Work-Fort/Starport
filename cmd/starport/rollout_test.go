@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -111,6 +113,12 @@ func (c *cloud) reply(w http.ResponseWriter, r *http.Request, h http.Handler) {
 	_, _ = w.Write(rec.Body.Bytes())
 }
 
+// The names of units, unlike those of databases and jobs.
+var (
+	unitNames   = regexp.MustCompile(`^sp-[0-9a-f]{12}(-|$)`)
+	unitRequest = regexp.MustCompile(`"name":\s*"sp-[0-9a-f]{12}[-"]`)
+)
+
 func (c *cloud) serveNexus(w http.ResponseWriter, r *http.Request) {
 	raw, _ := io.ReadAll(r.Body)
 	r.Body = io.NopCloser(strings.NewReader(string(raw)))
@@ -139,7 +147,7 @@ func (c *cloud) serveNexus(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(list)
 		return
 	}
-	ofApp := parts[0] == "networks" || r.URL.Path == "/v1/keyed/vms" && strings.Contains(string(raw), `"name":"starport-`)
+	ofApp := parts[0] == "networks" || r.URL.Path == "/v1/keyed/vms" && unitRequest.Match(raw)
 	if parts[0] == "vms" {
 		n.mu.Lock()
 		for name, vm := range n.vms {
@@ -154,7 +162,7 @@ func (c *cloud) serveNexus(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		n.mu.Unlock()
-		ofApp = ofApp || strings.HasPrefix(parts[1], "starport-")
+		ofApp = ofApp || unitNames.MatchString(parts[1])
 	}
 	if ofApp {
 		c.reply(w, r, n.handler())
@@ -941,4 +949,40 @@ func (c *cloud) refusedGet(status int, code, path string) {
 	if e := c.api(status, "ann", "GET", path, nil); e["code"] != "STARPORT_ERROR_CODE_"+code {
 		c.Errorf("GET %s: %v", path, e)
 	}
+}
+
+// TestAUnitKeepsItsOldName has units that an earlier version of Starport named. They
+// stay in service.
+func TestAUnitKeepsItsOldName(t *testing.T) {
+	eachCloud(t, func(c *cloud) {
+		driver := "sqlite"
+		if strings.HasPrefix(c.db, "postgres") {
+			driver = "pgx"
+		}
+		db, err := sql.Open(driver, c.db)
+		must(t, err)
+		defer func() { must(t, db.Close()) }()
+		c.onNexus(func() {
+			for name, vm := range maps.Clone(c.nexus.vms) {
+				old := "starport-" + strings.TrimPrefix(name, "sp-")
+				result, err := db.ExecContext(t.Context(), "UPDATE units SET name = '"+old+"' WHERE name = '"+name+"'")
+				must(t, err)
+				if n, err := result.RowsAffected(); err != nil || n != 1 {
+					t.Fatalf("%d units are named %s: %v", n, name, err)
+				}
+				vm.request["name"] = old
+				delete(c.nexus.vms, name)
+				c.nexus.vms[old] = vm
+			}
+		})
+		was := c.pylon.serves()
+		must(t, c.steady())
+		if b := c.binding(); was == "" || c.pylon.serves() != was || b["state"] != "INGRESS_BINDING_STATE_BOUND" {
+			t.Errorf("%q is served, not %q, bound is %v", c.pylon.serves(), was, b)
+		}
+		c.expect("with old names", "a")
+		c.post("/rollouts", "r", obj{"release": full("b")})
+		must(t, c.steady())
+		c.expect("after the next rollout", "b")
+	})
 }

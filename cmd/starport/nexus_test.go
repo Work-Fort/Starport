@@ -151,15 +151,19 @@ func (n *dbNexus) answer(r *http.Request, parts []string, in obj) (int, any) {
 		route = "keyed " + parts[1]
 	}
 	switch route {
+	case "keyed drives", "keyed vms", "POST drive-snapshots", "POST drive-snapshots/restore":
+		if name, _ := in["name"].(string); !nexusName.MatchString(name) {
+			n.t.Errorf("Nexus doesn't take the name %q", name)
+			return refuse(400, "")
+		}
+	}
+	switch route {
 	case "GET networks":
 		if net := n.networks[parts[1]]; net != nil {
 			return 200, net
 		}
 	case "keyed drives", "keyed vms":
 		key, name := in["idempotency_key"].(string), in["name"].(string)
-		if len(name) > 24 {
-			n.t.Errorf("Nexus takes no name as long as %q", name)
-		}
 		if made := n.keys[key]; made != "" {
 			if n.vms[made] == nil && n.drives[made] == nil {
 				return refuse(409, "RESOURCE_CHANGED")
