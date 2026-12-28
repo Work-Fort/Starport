@@ -21,6 +21,7 @@ import (
 	"github.com/Work-Fort/Starport/internal/infra/factory"
 	"github.com/Work-Fort/Starport/internal/infra/httpapi"
 	"github.com/Work-Fort/Starport/internal/infra/nexus"
+	"github.com/Work-Fort/Starport/internal/infra/peer"
 	"github.com/Work-Fort/Starport/internal/infra/secretfiles"
 	"github.com/Work-Fort/Starport/internal/infra/sqlstore"
 )
@@ -70,6 +71,7 @@ type service struct {
 	authority *authority
 	handler   http.Handler
 	*app.Reconciler
+	worker *app.Worker
 }
 
 func operator(f *fakeFactory, n *fakeNexus) domain.Operator {
@@ -115,9 +117,11 @@ func (s *service) open() {
 	s.Helper()
 	store, err := sqlstore.Open(s.Context(), s.db)
 	must(s.T, err)
-	secrets := secretfiles.New(s.dir)
+	secrets, clock := secretfiles.New(s.dir), func() time.Time { return s.clock }
 	s.store, s.authority = store, &authority{Store: store}
-	deployer := app.NewDeployer(store, factory.New(store, secrets), nexus.New(store, secrets), secrets, func() time.Time { return s.clock })
+	registry, compute, peers := factory.New(store, secrets), nexus.New(store, secrets), peer.New(store, secrets)
+	s.worker = app.NewWorker(store, app.Runtimes{Databases: nexus.NewDatabases(compute), Jobs: nexus.NewJobs(compute), Secrets: secrets, Registry: registry, Now: clock})
+	deployer := app.NewDeployer(store, registry, compute, secrets, clock).With(s.worker, app.NewIngress(store, peers, peers))
 	s.Reconciler = app.NewReconciler(store, store, deployer)
 	service := app.NewService(s.authority, store, store)
 	s.handler = (&httpapi.API{Health: app.NewHealth(store), Service: service, Tasks: app.NewTasks(service, store), Tokens: tokens{}}).Server("").Handler

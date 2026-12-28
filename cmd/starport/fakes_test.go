@@ -169,6 +169,7 @@ type fakeVM struct {
 	missing  bool
 	files    map[string]string // what the run got
 	starts   int
+	host     string // where its endpoints are
 }
 
 // fakeNexus is as strict as Nexus v0.131.0 where it matters here.
@@ -197,6 +198,13 @@ func (v *fakeVM) view() obj {
 	}
 	out := obj{"id": v.id, "name": v.request["name"], "image": v.request["image"], "network_id": v.request["network_id"],
 		"state": v.state, "draining": v.draining, "labels": labels, "tags": nil, "created_at": "2026-12-28T00:00:00Z", "unknown": 1}
+	if list, ok := v.request["endpoints"].([]any); ok && v.host != "" {
+		var published []obj
+		for _, e := range list {
+			published = append(published, obj{"name": e.(obj)["name"], "port": e.(obj)["port"], "protocol": e.(obj)["protocol"], "address": v.host})
+		}
+		out["node_id"], out["endpoints"] = "node_1", published
+	}
 	if v.request["health_check"] != nil {
 		state := "starting"
 		if v.healthy {
@@ -248,6 +256,7 @@ func (n *fakeNexus) handle(who, call string, r *http.Request, in obj) (int, any)
 		n.made++
 		n.keys[key] = in
 		n.vms[name] = &fakeVM{request: in, id: fmt.Sprintf("vm_%d", n.made), state: "created"}
+		n.vms[name].host = fmt.Sprintf("10.0.1.7:%d", 30000+n.made)
 		return 201, obj{"vm": n.vms[name].view(), "revision": "1"}
 	}
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/v1/vms/"), "/")
