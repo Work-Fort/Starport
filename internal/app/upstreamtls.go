@@ -241,7 +241,7 @@ func (u *UpstreamTLS) Issue(ctx context.Context, node string, r domain.UpstreamR
 		return none, "", err
 	}
 	if !fresh {
-		if issue.Status == domain.UpstreamUnknown && time.Since(issue.StartedAt) < signTimeout+shortly {
+		if issue.Status == domain.UpstreamUnknown && u.now().Before(issue.StartedAt.Add(signTimeout+shortly)) {
 			// Another call is still waiting for the CA. The node asks again.
 			return none, "", fmt.Errorf("the CA hasn't answered yet: %w", domain.ErrUnavailable)
 		}

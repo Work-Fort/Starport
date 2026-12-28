@@ -76,9 +76,11 @@ type cloud struct {
 	kill    context.CancelFunc
 	ctx     context.Context
 	dead    bool
-	jobExit obj  // how jobs end; nil: they go on
-	drives  int  // how many the database should have had
-	repairs bool // a unit that serves may be restarted in place
+	jobExit obj                    // how jobs end; nil: they go on
+	drives  int                    // how many the database should have had
+	repairs bool                   // a unit that serves may be restarted in place
+	node    *appNode               // makes the keys of apps, if any
+	approve func(*domain.Operator) // changes what the operator allows
 }
 
 // changed counts a change outside, and ends Starport if it is the one to do so after.
@@ -124,6 +126,10 @@ func (c *cloud) serveNexus(w http.ResponseWriter, r *http.Request) {
 	r.Body = io.NopCloser(strings.NewReader(string(raw)))
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/v1/"), "/")
 	n := c.nexus
+	if c.node != nil && c.node.serves(r, raw) {
+		c.reply(w, r, c.node)
+		return
+	}
 	switch r.URL.Path {
 	case "/v1/node/publish":
 		n.mu.Lock()
@@ -276,10 +282,13 @@ func (c *cloud) operator() domain.Operator {
 			}
 		}
 	}
+	if c.approve != nil {
+		c.approve(&o)
+	}
 	return o
 }
 
-func newCloud(t *testing.T, db string) *cloud {
+func newCloud(t *testing.T, db string, more ...func(*cloud)) *cloud {
 	s := &service{T: t, db: db, dir: t.TempDir(), factory: newFactory(t), nexus: newNexus(t), clock: time.Now()}
 	data, _ := startNexus(t)
 	data.n = 1100 // IDs and addresses apart from those of the components
@@ -320,6 +329,9 @@ func newCloud(t *testing.T, db string) *cloud {
 		defer s.factory.mu.Lock()
 		c.changed(call)
 		return false
+	}
+	for _, change := range more {
+		change(c)
 	}
 	c.revive()
 	t.Cleanup(func() { must(t, c.store.Close()) })

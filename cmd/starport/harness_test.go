@@ -24,6 +24,7 @@ import (
 	"github.com/Work-Fort/Starport/internal/infra/peer"
 	"github.com/Work-Fort/Starport/internal/infra/secretfiles"
 	"github.com/Work-Fort/Starport/internal/infra/sqlstore"
+	"github.com/Work-Fort/Starport/internal/infra/stepca"
 )
 
 const secretValue = "hunter2-tls-key"
@@ -72,7 +73,13 @@ type service struct {
 	handler   http.Handler
 	*app.Reconciler
 	worker *app.Worker
+	// ca is what the daemon would be told of the CA for apps, or nothing.
+	ca       *stepca.Config
+	upstream *app.UpstreamTLS
+	nodeAPI  http.Handler // what callers with a client certificate reach
 }
+
+const appSuffix = "apps.example"
 
 func operator(f *fakeFactory, n *fakeNexus) domain.Operator {
 	return domain.Operator{
@@ -121,10 +128,25 @@ func (s *service) open() {
 	s.store, s.authority = store, &authority{Store: store}
 	registry, compute, peers := factory.New(store, secrets), nexus.New(store, secrets), peer.New(store, secrets)
 	s.worker = app.NewWorker(store, app.Runtimes{Databases: nexus.NewDatabases(compute), Jobs: nexus.NewJobs(compute), Secrets: secrets, Registry: registry, Now: clock})
-	deployer := app.NewDeployer(store, registry, compute, secrets, clock).With(s.worker, app.NewIngress(store, peers, peers))
+	var signer domain.UpstreamSigner
+	var ca *stepca.CA
+	var nodes map[domain.Principal]string
+	if s.ca != nil {
+		ca, err = stepca.New(*s.ca)
+		must(s.T, err)
+		signer, nodes = ca, map[domain.Principal]string{"mtls:node-1": "node_1", "mtls:node-2": "node_2"}
+	}
+	s.upstream = app.NewUpstreamTLS(store, nexus.NewCredentialDrives(compute, peers.HTTP), signer, appSuffix, clock)
+	deployer := app.NewDeployer(store, registry, compute, secrets, clock).
+		With(s.worker, app.NewIngress(store, peers, peers).Verify(stepca.NewProber(ca))).Enroll(s.upstream)
 	s.Reconciler = app.NewReconciler(store, store, deployer)
 	service := app.NewService(s.authority, store, store)
-	s.handler = (&httpapi.API{Health: app.NewHealth(store), Service: service, Tasks: app.NewTasks(service, store), Tokens: tokens{}}).Server("").Handler
+	api := &httpapi.API{Health: app.NewHealth(store), Service: service, Tasks: app.NewTasks(service, store), Tokens: tokens{}, Upstream: s.upstream, Nodes: nodes}
+	s.handler = api.Server("").Handler
+	// TestTheNodeAPIOfTheDaemon has the real listener.
+	s.nodeAPI = api.CertificateServer("", func(r *http.Request) (domain.Principal, error) {
+		return domain.Principal(r.Header.Get("Test-Caller")), nil
+	}).Handler
 }
 
 func (s *service) restart() {
