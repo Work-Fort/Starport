@@ -106,7 +106,7 @@ func (c *cloud) count() int {
 func (c *cloud) reply(w http.ResponseWriter, r *http.Request, h http.Handler) {
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, r)
-	if r.Method != http.MethodGet && rec.Code < 300 && !strings.HasSuffix(r.URL.Path, "/exec") {
+	if r.Method != http.MethodGet && rec.Code < 300 {
 		c.changed(r.Method + " " + r.URL.Path)
 	}
 	w.WriteHeader(rec.Code)
