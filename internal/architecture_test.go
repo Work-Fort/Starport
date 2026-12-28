@@ -44,7 +44,7 @@ func broken(dir, imp string, test bool) string {
 	switch {
 	case dir == "internal/domain", dir == "internal/app": // both flat: what is below them has no rule
 		if thirdParty || slices.ContainsFunc([]string{"C", "database/sql", "net", "os", "syscall"},
-			func(infrastructure string) bool { return within(imp, infrastructure) }) {
+			func(infrastructure string) bool { return within(imp, infrastructure) }) && imp != "net/netip" { // addresses as values: it opens nothing
 			return "belongs behind a port"
 		}
 		if dir == "internal/domain" {
@@ -112,7 +112,7 @@ func TestNothingGoesAroundThePorts(t *testing.T) {
 	for _, w := range wrong {
 		t.Error(w)
 	}
-	for _, dir := range []string{"cmd/starport", "internal/app", "internal/config", "internal/domain", "internal/infra/httpapi", "internal/infra/sqlstore"} {
+	for _, dir := range []string{"cmd/starport", "internal/app", "internal/config", "internal/domain", "internal/infra/httpapi", "internal/infra/peer", "internal/infra/sqlstore"} {
 		if !dirs[dir] {
 			t.Errorf("found no code in %s: were its rules left behind?", dir)
 		}
@@ -134,6 +134,7 @@ func TestTheScanFindsViolations(t *testing.T) {
 	}
 	good := map[string]string{
 		"internal/domain/types.go": `import "time"`,
+		"internal/domain/addr.go":  `import "net/netip"`,
 		"internal/infra/b/b.go":    `import "database/sql"`,
 	}
 	root := t.TempDir()

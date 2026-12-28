@@ -50,6 +50,26 @@ operations to the runtime and records what was reached. After a restart it asks
 the runtime first, so nothing is made twice. A result for an older generation is
 refused.
 
+**Ingress:** an operator approves an ingress slot for an installation: one Pylon
+route and endpoint, the host, the exact private HTTPS listener, the access policy
+and the addresses that Pylon connects from. A release only names the slot.
+`app.Ingress` moves the slot's endpoint to a revision and never changes the route:
+
+- It reads route and endpoint before and after each change, and reports `bound`
+  only after both were read and fit. The node must publish the revision to Pylon
+  alone, on IPv4 and IPv6.
+- If they don't fit what is served now, it withdraws the endpoint instead of
+  pointing it back. It writes nothing over an operator's disable, a target it
+  doesn't know or a newer generation.
+- Each change is recorded before it is sent. If the answer is lost, whoever comes
+  next, also a newer generation, makes a change of its own first, so that Pylon
+  refuses the lost one if it arrives late.
+- If Pylon gives no answer the binding is `unavailable`: try again. That and
+  `mismatch` don't prove that nothing is served.
+
+The daemon doesn't run it yet, as there are no rollouts, and there is no command
+or API to approve a slot.
+
 ## Develop
 
 `mise run ci` runs the linters, the tests and a release build. Tests use
