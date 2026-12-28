@@ -105,9 +105,11 @@ long as it should run that revision. A new version is a new rollout.
 `TestNothingGoesAroundThePorts` enforces this. A new package needs a rule there.
 
 **Requests** are checked in this order: who the caller is and what is allowed now,
-the idempotency key, the generation, and the rest. A repeated request gets its first
-operation, also when the generation has moved on. Only a stop is accepted while
-another operation is under way, and ends that one.
+the idempotency key, whether the installation is uninstalled, the generation, and the
+rest. A repeated request gets its first
+operation, also when the generation has moved on. Only a stop or an uninstall is accepted
+while another operation is under way, and ends that one. While a restore, rotation,
+backup or ad hoc job is under way, nothing else is.
 
 **Reconciliation:** each change of an installation raises its generation, and
 records an operation in the same transaction. Every 5 seconds the reconciler goes on
@@ -150,8 +152,53 @@ and the addresses that Pylon connects from. A release only names the slot.
 The daemon doesn't run it yet: a rollout that asks for an ingress is refused, and
 there is no command or API to approve a slot.
 
+**Databases:** an installation has at most one private PostgreSQL database, on a
+drive of its own. `app.Worker` runs it on Nexus and `app.Tasks` takes requests:
+
+- **Private:** it is only on the installation's private network and publishes no
+  port. Nexus gets the password as a file, and PostgreSQL reads it from there.
+  The role of the app is never a superuser.
+- **One writer:** each instance has an epoch, which must be recorded as the writer
+  of the drive before the instance starts. It is only given up once Nexus says that
+  the instance has stopped and the drive is free. If that isn't certain, nothing
+  else starts.
+- **Kept:** an uninstall stops the database and keeps its ID, drive, backups and
+  image pin. `retain` is the default and the only retention policy.
+- **Backups** are drive snapshots, as after a power cut: PostgreSQL recovers from
+  its log. They don't raise the generation, and stay on the storage of the drive.
+- **A restore** names a backup and makes a fresh drive. It is started on a network of
+  its own, gets the present password and is read in full. Only then does the
+  database move to it. The drive before is kept.
+- **A rotation** changes the password of the role itself, with a short restart, and
+  then rolls out a revision whose components have the new version. A version that was
+  replaced never comes back.
+
+**Jobs** run one approved image once, with a time limit and no port. An operator
+approves purpose, image, network and secret versions; that is checked for the
+request and again before the start. `starport:run_job` is a permission of its own.
+A migration has one run for its rollout, revision and database, ever. If it isn't
+known what it did, traffic doesn't move until Starport finds that out from Nexus;
+nobody can declare it. Destructive migrations and major upgrades never run.
+
+Databases and jobs use the installation's enrollment like components do: its pin
+credential and prefix, its pull credential and its secrets. If Factory refuses the
+pin, no database or job starts.
+
+**An uninstall** needs `starport:admin` and is final. Once nothing runs any more, the
+slug is free. The enrollment isn't: another installation with that slug needs one of
+its own, with another prefix and network.
+
+The daemon runs the worker, but nothing gives it work yet: the API refuses a release
+with a database or migration, has no routes for uninstalls, databases and jobs, and
+there is no command to approve a job.
+
+Nexus's policy must let Starport's principal use `allow_root` and the tag `do-not-reap`
+for the database VM. Its image must run PostgreSQL as user 999, as the official
+Debian one does.
+
 ## Develop
 
 `mise run ci` runs the linters, the tests and a release build. Tests use
 SQLite, and PostgreSQL too if `STARPORT_TEST_POSTGRES_DSN` names a server where
-they may create databases. CI always runs both.
+they may create databases. CI always runs both. The restore drill starts a server of its
+own, and is skipped without `initdb`.

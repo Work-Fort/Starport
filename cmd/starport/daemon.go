@@ -55,8 +55,11 @@ func runDaemon(ctx context.Context, cfg *config.Config) (err error) {
 		background.Go(func() { tokens.Run(ctx) })
 	}
 	secrets := secretfiles.New(cfg.SecretsDir)
-	deployer := app.NewDeployer(store, factory.New(store, secrets), nexus.New(store, secrets), secrets, time.Now)
+	registry, compute := factory.New(store, secrets), nexus.New(store, secrets)
+	deployer := app.NewDeployer(store, registry, compute, secrets, time.Now)
 	background.Go(func() { app.NewReconciler(store, store, deployer).Run(ctx, reconcileEvery) })
+	worker := app.NewWorker(store, app.Runtimes{Databases: nexus.NewDatabases(compute), Jobs: nexus.NewJobs(compute), Secrets: secrets, Registry: registry})
+	background.Go(func() { worker.Run(ctx, reconcileEvery) })
 
 	server := api.Server(cfg.Addr)
 	listener, err := net.Listen("tcp", server.Addr)

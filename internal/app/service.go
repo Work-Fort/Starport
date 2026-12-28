@@ -62,6 +62,11 @@ func (s *Service) Submit(ctx context.Context, c domain.Change) (domain.Operation
 	if err := s.MayChange(ctx, c.Caller, c.ProjectID, c.Installation); err != nil {
 		return domain.Operation{}, err
 	}
+	if c.Kind == domain.OperationUninstall {
+		if err := s.authorize(ctx, c.Caller, c.ProjectID, c.Installation, domain.PermissionAdmin); err != nil {
+			return domain.Operation{}, err
+		}
+	}
 	if c.Kind == domain.OperationDeploy || c.Kind == domain.OperationRollout {
 		e, err := s.enrollment(ctx, c)
 		if err != nil {

@@ -48,7 +48,7 @@ func (d *Deployer) Apply(ctx context.Context, op domain.Operation) (domain.Obser
 		reached.ResourceID = i.Observed.ResourceID
 		return reached, d.removeUnits(ctx, i.ID, func(domain.Unit) bool { return true })
 	}
-	e, err := d.enrollment(ctx, i)
+	e, err := enrolled(ctx, d.store, i)
 	if err != nil {
 		return domain.Observation{}, err
 	}
@@ -89,9 +89,9 @@ func (d *Deployer) Apply(ctx context.Context, op domain.Operation) (domain.Obser
 	return reached, waiting
 }
 
-// enrollment returns what the operator allows the installation now.
-func (d *Deployer) enrollment(ctx context.Context, i domain.Installation) (domain.Enrollment, error) {
-	e, err := d.store.Enrollment(ctx, i.EnrollmentID)
+// enrolled returns what the operator allows the installation now.
+func enrolled(ctx context.Context, store domain.EnrollmentReader, i domain.Installation) (domain.Enrollment, error) {
+	e, err := store.Enrollment(ctx, i.EnrollmentID)
 	if errors.Is(err, domain.ErrNotFound) || (err == nil && e.BoundTo != i.ID) {
 		return e, fmt.Errorf("the installation isn't enrolled: %w", domain.ErrPermissionDenied)
 	}
@@ -141,14 +141,10 @@ func (d *Deployer) applyPins(ctx context.Context, id domain.InstallationID, e do
 		if trust && have >= 0 {
 			p.Revision = held[have].Revision
 		} else {
-			if err := d.store.SavePin(ctx, p); err != nil {
+			if err := keepPin(ctx, d.store, d.registry, e, p); err != nil {
 				return err
 			}
-			revision, err := d.registry.EnsurePin(ctx, e, p)
-			if err != nil {
-				return fmt.Errorf("%s: %w", p.PinName(""), err)
-			}
-			p.Revision = revision
+			continue
 		}
 		if err := d.store.SavePin(ctx, p); err != nil {
 			return err
@@ -166,6 +162,20 @@ func (d *Deployer) applyPins(ctx context.Context, id domain.InstallationID, e do
 		}
 	}
 	return nil
+}
+
+// keepPin records p, and has Factory keep its image.
+func keepPin(ctx context.Context, store domain.PinStore, registry domain.Registry, e domain.Enrollment, p domain.Pin) error {
+	p.Revision = 0
+	if err := store.SavePin(ctx, p); err != nil {
+		return err
+	}
+	revision, err := registry.EnsurePin(ctx, e, p)
+	if err != nil {
+		return fmt.Errorf("%s: %w", p.PinName(""), err)
+	}
+	p.Revision = revision
+	return store.SavePin(ctx, p)
 }
 
 func short(parts ...any) string {
@@ -438,7 +448,7 @@ func (d *Deployer) watch(ctx context.Context, i domain.Installation, u domain.Un
 	if (!r.SecretsMissing && !u.StartedAt.IsZero()) || !i.Wants(u, false) {
 		return nil
 	}
-	e, err := d.enrollment(ctx, i)
+	e, err := enrolled(ctx, d.store, i)
 	if err != nil {
 		return err
 	}
@@ -450,10 +460,10 @@ func (d *Deployer) watch(ctx context.Context, i domain.Installation, u domain.Un
 }
 
 // settlePins makes the pins fit the active revision, also after a failed rollout,
-// and ends rollback windows.
+// and ends rollback windows. After an uninstall only the database keeps its pin.
 func (d *Deployer) settlePins(ctx context.Context, i domain.Installation, settled func() error) error {
 	var active *domain.Release
-	if i.ActiveRevision != "" {
+	if i.ActiveRevision != "" && i.UninstalledAt.IsZero() {
 		r, err := d.store.Revision(ctx, i.ActiveRevision)
 		if err != nil {
 			return err
@@ -468,7 +478,7 @@ func (d *Deployer) settlePins(ctx context.Context, i domain.Installation, settle
 	if len(plan.Keep)+len(plan.Remove) == 0 {
 		return nil
 	}
-	e, err := d.enrollment(ctx, i)
+	e, err := enrolled(ctx, d.store, i)
 	if err != nil {
 		return err
 	}

@@ -41,7 +41,8 @@ type SettingsReader interface {
 type InstallationStore interface {
 	// Submit records a change: its operation, generation, revision and idempotency
 	// key, all or none. It looks for the key first, then checks the generation, and
-	// only then the rest.
+	// only then the rest. It fails with ErrUninstalled once someone asked to uninstall
+	// the installation, and with ErrInProgress while a Task of it hasn't ended.
 	Submit(ctx context.Context, c Change) (Operation, error)
 	// Replay returns the operation that c made before, and ErrNotFound if its key
 	// is new. It fails with ErrIdempotencyMismatch if that was another request.
@@ -63,7 +64,8 @@ type InstallationReader interface {
 // OperationQueue is what the reconciler works through.
 type OperationQueue interface {
 	// OpenOperations returns up to limit operations that haven't ended, those that
-	// were left alone longest first.
+	// were left alone longest first. One waits for the restore or rotation that
+	// raised its generation.
 	OpenOperations(ctx context.Context, limit int) ([]Operation, error)
 	// CompleteOperation records what was reached. It fails with ErrStale, and
 	// changes nothing, if the operation has ended or reached is not what it asked
@@ -101,6 +103,11 @@ type RuntimeStore interface {
 	// SaveUnit records what was found out about a unit.
 	SaveUnit(ctx context.Context, u Unit) error
 	RemoveUnit(ctx context.Context, u Unit) error
+	PinStore
+}
+
+// PinStore keeps what Starport pinned, or is about to.
+type PinStore interface {
 	SavePin(ctx context.Context, p Pin) error
 	RemovePin(ctx context.Context, p Pin) error
 }
@@ -203,4 +210,150 @@ type Nodes interface {
 	// Publishing asks the node itself. It fails with ErrUnavailable if it gives no
 	// answer.
 	Publishing(ctx context.Context, node string) (NodePublishing, error)
+}
+
+// UninstallStore ends an uninstall. Submit records the wish, and it is never taken
+// back.
+type UninstallStore interface {
+	// Uninstalling returns the installations that aren't uninstalled yet, though
+	// everything of them has stopped.
+	Uninstalling(ctx context.Context) ([]InstallationID, error)
+	// FinishUninstall frees the slug of the installation. Its database stays.
+	FinishUninstall(ctx context.Context, id InstallationID) error
+}
+
+// DatabaseStore keeps the managed databases, and who may write to their drives.
+type DatabaseStore interface {
+	// EnsureDatabase makes the database of an installation, or brings its image,
+	// resources and port to what n says. The rest can't change.
+	EnsureDatabase(ctx context.Context, n NewDatabase) (Database, error)
+	Database(ctx context.Context, id InstallationID) (Database, error)
+	// Databases returns all that aren't left behind by an uninstall.
+	Databases(ctx context.Context) ([]Database, error)
+	// SetDrive records the first drive.
+	SetDrive(ctx context.Context, id DatabaseID, drive string) error
+	// ClaimWriter lets the instance of epoch write to drive. It fails with
+	// ErrSingleWriter while another one may, and with ErrStale if either isn't
+	// the database's any more.
+	ClaimWriter(ctx context.Context, id DatabaseID, epoch int64, drive string) error
+	// ReleaseWriter says that the instance of epoch can't write any more. The
+	// database goes on to a new epoch, and to state.
+	ReleaseWriter(ctx context.Context, id DatabaseID, epoch int64, state DatabaseState) error
+	// MarkReady says that epoch runs, with version as the password of the role. The
+	// version before is retired for good.
+	MarkReady(ctx context.Context, id DatabaseID, epoch int64, version string) error
+}
+
+// TaskStore keeps the tasks. CreateTask records the task, and what it raises or
+// makes, in one transaction.
+type TaskStore interface {
+	CreateTask(ctx context.Context, n NewTask) (Task, error)
+	Task(ctx context.Context, id OperationID) (Task, error)
+	// OpenTasks returns the tasks that haven't ended, the oldest first.
+	OpenTasks(ctx context.Context, limit int) ([]Task, error)
+	// EndTask ends a task: with TaskSucceeded and no code, or with TaskFailed.
+	EndTask(ctx context.Context, id OperationID, state TaskState, code FailureCode) error
+	// BlockTask says what a task waits for. Without a code it doesn't any more.
+	BlockTask(ctx context.Context, id OperationID, code FailureCode) error
+
+	Backup(ctx context.Context, id BackupID) (Backup, error)
+	// CompleteBackup ends a OperationBackup task and its backup with success.
+	CompleteBackup(ctx context.Context, id OperationID, s Snapshot) error
+
+	// SetTaskDrive records the fresh drive of a restore.
+	SetTaskDrive(ctx context.Context, id OperationID, drive string) error
+	// BeginPrepare raises the epoch of the instance that checks the fresh drive
+	// from last. It fails with ErrStale if it isn't last.
+	BeginPrepare(ctx context.Context, id OperationID, last int64) (int64, error)
+	// Preparing returns the epoch of that instance, 0 if there was none.
+	Preparing(ctx context.Context, id OperationID) (int64, error)
+	// MarkPrepared says that the fresh drive was checked and nothing has it.
+	MarkPrepared(ctx context.Context, id OperationID) error
+	// SwitchDrive makes the prepared drive that of the database, and retains the
+	// one before. It fails with ErrSingleWriter while anything may write to that.
+	SwitchDrive(ctx context.Context, id OperationID) error
+	// StageCredential has the next instance set the version of a rotation.
+	StageCredential(ctx context.Context, id OperationID) error
+}
+
+// JobStore keeps the runs of jobs.
+type JobStore interface {
+	JobRun(ctx context.Context, id JobRunID) (JobRun, error)
+	// OpenJobs returns the runs whose outcome isn't known.
+	OpenJobs(ctx context.Context) ([]JobRun, error)
+	// RecordMigration makes the run for r.Migration, or returns the one there is.
+	RecordMigration(ctx context.Context, r JobRun) (JobRun, error)
+	// Migration returns the run for exactly b, or ErrNotFound.
+	Migration(ctx context.Context, b MigrationBinding) (JobRun, error)
+	// BeginJob records that r is about to be told to start. It fails with ErrStale
+	// if r isn't as it was read, so that only one can go on.
+	BeginJob(ctx context.Context, r JobRun) (JobRun, error)
+	// EndJob records the outcome, or that it is unknown. A known one is final.
+	EndJob(ctx context.Context, id JobRunID, state JobState, exitCode *int32, code FailureCode) error
+}
+
+// Approvals is what operators have approved. ErrUnavailable means that it isn't
+// known now.
+type Approvals interface {
+	JobApprovals(ctx context.Context, id InstallationID) ([]JobApproval, error)
+}
+
+// Drive describes a drive to make. Key is its identity: with the same Key there
+// is never a second one.
+type Drive struct {
+	Key       string
+	ProjectID string
+	SizeGiB   int32
+}
+
+// Snapshot is a read-only copy of a drive. It outlives the drive.
+type Snapshot struct {
+	ID        string
+	SizeBytes int64
+}
+
+// Instance is one running server for a database. Its address on Network depends
+// only on Key. It has no other address.
+type Instance struct {
+	Key       string
+	Epoch     int64
+	ProjectID string
+	Network   string
+	Drive     string
+	Image     string // "<host>/<repository>@sha256:<hex>"
+	Spec      DatabaseSpec
+}
+
+// DatabaseRuntime runs PostgreSQL. Repeating any of its calls is harmless.
+type DatabaseRuntime interface {
+	CreateDrive(ctx context.Context, d Drive) (string, error)
+	// Running reports whether exactly this instance runs and answers.
+	Running(ctx context.Context, i Instance) (bool, error)
+	// StartInstance returns when i answers. An instance of an earlier epoch is
+	// fenced first, so i has to be the recorded writer. It fails with ErrSingleWriter if
+	// something else has the drive, and with ErrStale if i was there and is gone,
+	// or if Key belongs to another epoch.
+	StartInstance(ctx context.Context, i Instance, password Secret) error
+	// SetCredential gives the SQL role the password that i was started with. The
+	// role is made if it isn't there, and never has more rights than an app needs.
+	// It fails with ErrStale if only another instance could do it.
+	SetCredential(ctx context.Context, i Instance) error
+	// Check reads what the database holds. It fails with ErrUnhealthy if it can't.
+	Check(ctx context.Context, i Instance) error
+	// Fence returns nil only if it is certain that nothing can write to the drive.
+	// It removes the instance with this key and epoch, and nothing else.
+	Fence(ctx context.Context, key string, epoch int64, drive string) error
+	// Snapshot copies a drive as it is at one moment. name is its identity.
+	Snapshot(ctx context.Context, drive, name string) (Snapshot, error)
+	// Restore makes a fresh drive of a snapshot of the drive source.
+	Restore(ctx context.Context, snapshot, source string, d Drive) (string, error)
+}
+
+// JobRuntime runs jobs, by the ID of their run. They are never restarted.
+type JobRuntime interface {
+	Observe(ctx context.Context, id JobRunID) (JobObservation, error)
+	// Start runs image. It fails with ErrOutcomeUnknown if there was one with this ID already and
+	// it isn't known what it did. It never starts one that has started.
+	Start(ctx context.Context, r JobRun, image string, files []ResolvedFile) error
+	Stop(ctx context.Context, id JobRunID) error
 }

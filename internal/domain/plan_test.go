@@ -62,6 +62,30 @@ func TestPlanPins(t *testing.T) {
 	}
 }
 
+// TestPinsThatStay has a database and an ad hoc job that no release names.
+func TestPinsThatStay(t *testing.T) {
+	db := Pin{Subject: SubjectDatabase, Purpose: PinDeployed, Image: image("pg", "d"), Revision: 1}
+	job := Pin{Subject: SubjectAdHocJob, Name: "web", Purpose: PinDeployed, Image: image("j", "e"), Revision: 1}
+	held := []Pin{db, job}
+	without := releaseOf(map[string]ImageRef{"web": image("w", "a")})
+	for name, plan := range map[string]PinPlan{"rollout": PlanPins(without, *without, held, time.Now()),
+		"settled": SettlePins(without, held, time.Now()), "uninstalled": SettlePins(nil, held, time.Now())} {
+		if len(plan.Remove) != 0 {
+			t.Errorf("%s: remove %v", name, names(plan.Remove))
+		}
+	}
+	// Another image of the database takes its place, here from another repository.
+	moved := *without
+	next := image("pg2", "f")
+	moved.Database = &next
+	if plan := PlanPins(without, moved, held, time.Now()); !slices.Equal(names(plan.Remove), []string{"database.deployed=pg:d"}) {
+		t.Errorf("remove %v", names(plan.Remove))
+	}
+	if plan := SettlePins(&moved, held, time.Now()); !slices.Equal(names(plan.Remove), []string{"database.deployed=pg:d"}) {
+		t.Errorf("remove %v", names(plan.Remove))
+	}
+}
+
 // TestWants has the cases of secret_recovery in the contract.
 func TestWants(t *testing.T) {
 	running := Installation{Desired: DesiredRunning, Generation: 2, ActiveRevision: "spr_2", Observed: Observation{Generation: 2, State: DesiredRunning}}

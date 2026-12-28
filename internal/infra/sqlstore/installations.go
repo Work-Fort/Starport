@@ -14,17 +14,19 @@ import (
 )
 
 const (
-	installationColumns = `id, project_id, slug, display_name, enrollment_id, desired, generation, active_revision_id, resource_id,
-		observed_generation, observed_state, created_at, updated_at, created_by, updated_by`
+	installationColumns = `id, project_id, CASE WHEN released_slug <> '' THEN released_slug ELSE slug END, display_name, enrollment_id, desired, generation, active_revision_id, resource_id,
+		observed_generation, observed_state, uninstall_requested <> 0, uninstalled_at, created_at, updated_at, created_by, updated_by`
 	operationColumns = `id, project_id, installation_id, kind, generation, desired, revision_id, idempotency_key, status, failure,
 		attempts, created_at, updated_at, created_by`
 	openStatuses = `('pending', 'running', 'blocked')`
 )
 
 func scanInstallation(scan func(...any) error) (i domain.Installation, err error) {
-	var created, updated int64
+	var uninstalled, created, updated int64
 	err = scan(&i.ID, &i.ProjectID, &i.Slug, &i.DisplayName, &i.EnrollmentID, &i.Desired, &i.Generation, &i.ActiveRevision,
-		&i.Observed.ResourceID, &i.Observed.Generation, &i.Observed.State, &created, &updated, &i.CreatedBy, &i.UpdatedBy)
+		&i.Observed.ResourceID, &i.Observed.Generation, &i.Observed.State, &i.UninstallRequested, &uninstalled,
+		&created, &updated, &i.CreatedBy, &i.UpdatedBy)
+	i.UninstalledAt = since(uninstalled)
 	i.CreatedAt, i.UpdatedAt = at(created), at(updated)
 	return i, notFound(err)
 }
@@ -121,7 +123,7 @@ func (s *Store) Submit(ctx context.Context, c domain.Change) (o domain.Operation
 		o = domain.Operation{ID: domain.OperationID(newID("spo")), ProjectID: c.ProjectID, InstallationID: c.Installation, Kind: c.Kind,
 			Desired: domain.DesiredRunning, IdempotencyKey: c.Key, Status: domain.OperationPending,
 			CreatedAt: at(ms), UpdatedAt: at(ms), CreatedBy: c.Caller}
-		if c.Kind == domain.OperationStop {
+		if c.Kind == domain.OperationStop || c.Kind == domain.OperationUninstall {
 			o.Desired = domain.DesiredStopped
 		}
 		if c.Kind == domain.OperationDeploy {
@@ -132,9 +134,7 @@ func (s *Store) Submit(ctx context.Context, c domain.Change) (o domain.Operation
 		if err != nil {
 			return err
 		}
-		if err := q.exec(ctx, `INSERT INTO operations (`+operationColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			o.ID, o.ProjectID, o.InstallationID, o.Kind, o.Generation, o.Desired, o.Revision, o.IdempotencyKey, o.Status, o.Failure,
-			o.Attempts, ms, ms, o.CreatedBy); err != nil {
+		if err := q.addOperation(ctx, o); err != nil {
 			return err
 		}
 		path, fingerprint, err := identify(c)
@@ -148,6 +148,12 @@ func (s *Store) Submit(ctx context.Context, c domain.Change) (o domain.Operation
 		return domain.Operation{}, fmt.Errorf("%s: %w", c.Kind, err)
 	}
 	return o, nil
+}
+
+func (q querier) addOperation(ctx context.Context, o domain.Operation) error {
+	return q.exec(ctx, `INSERT INTO operations (`+operationColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		o.ID, o.ProjectID, o.InstallationID, o.Kind, o.Generation, o.Desired, o.Revision, o.IdempotencyKey, o.Status, o.Failure,
+		o.Attempts, o.CreatedAt.UnixMilli(), o.UpdatedAt.UnixMilli(), o.CreatedBy)
 }
 
 // deploy makes the installation and its first revision, and binds the enrollment.
@@ -182,6 +188,27 @@ func (q querier) deploy(ctx context.Context, c domain.Change, o *domain.Operatio
 	return q.addRevision(ctx, c, o)
 }
 
+// changeable fails if someone asked to uninstall the installation, or if it isn't at
+// generation expected.
+func changeable(i domain.Installation, expected int64) error {
+	switch {
+	case i.UninstallRequested:
+		return fmt.Errorf("installation %s: %w", i.ID, domain.ErrUninstalled)
+	case i.Generation != expected:
+		return &domain.StaleGenerationError{Current: i.Generation}
+	}
+	return nil
+}
+
+// noTask fails with domain.ErrInProgress if a task of the installation hasn't ended.
+func (q querier) noTask(ctx context.Context, id domain.InstallationID) error {
+	open, err := all(ctx, q, scanText, `SELECT id FROM tasks WHERE installation_id = ? AND state IN ('pending', 'blocked')`, id)
+	if err == nil && len(open) > 0 {
+		err = &domain.InProgressError{Operation: domain.OperationID(open[0])}
+	}
+	return err
+}
+
 // move raises the generation of an installation.
 func (q querier) move(ctx context.Context, c domain.Change, o *domain.Operation) error {
 	i, err := q.installation(ctx, c.Installation)
@@ -191,10 +218,13 @@ func (q querier) move(ctx context.Context, c domain.Change, o *domain.Operation)
 	if i.ProjectID != c.ProjectID {
 		return domain.ErrNotFound
 	}
-	if i.Generation != c.Expected {
-		return &domain.StaleGenerationError{Current: i.Generation}
+	if err := changeable(i, c.Expected); err != nil {
+		return err
 	}
 	if err := c.Check(); err != nil {
+		return err
+	}
+	if err := q.noTask(ctx, i.ID); err != nil {
 		return err
 	}
 	ms := o.CreatedAt.UnixMilli()
@@ -203,10 +233,10 @@ func (q querier) move(ctx context.Context, c domain.Change, o *domain.Operation)
 	case errors.Is(err, domain.ErrNotFound):
 	case err != nil:
 		return err
-	case c.Kind != domain.OperationStop:
+	case c.Kind != domain.OperationStop && c.Kind != domain.OperationUninstall:
 		return &domain.InProgressError{Operation: before.ID}
 	default:
-		// A stop doesn't wait for a rollout that may be stuck.
+		// These don't wait for a rollout that may be stuck.
 		if err := q.exec(ctx, `UPDATE operations SET status = ?, failure = '', updated_at = ? WHERE id = ?`,
 			domain.OperationSuperseded, ms, before.ID); err != nil {
 			return err
@@ -215,6 +245,9 @@ func (q querier) move(ctx context.Context, c domain.Change, o *domain.Operation)
 	o.Generation = i.Generation + 1
 	switch c.Kind {
 	case domain.OperationRollout:
+		if err := q.checkCredential(ctx, i.ID, *c.Release); err != nil {
+			return err
+		}
 		if err := q.addRevision(ctx, c, o); err != nil {
 			return err
 		}
@@ -223,9 +256,31 @@ func (q querier) move(ctx context.Context, c domain.Change, o *domain.Operation)
 			return &domain.FieldError{Field: "expected_generation", Problem: "no revision was active yet: roll one out", Kind: domain.ErrInvalid}
 		}
 		o.Revision = i.ActiveRevision
+	case domain.OperationUninstall:
+		if err := q.exec(ctx, `UPDATE installations SET uninstall_requested = 1 WHERE id = ?`, i.ID); err != nil {
+			return err
+		}
 	}
 	return q.exec(ctx, `UPDATE installations SET desired = ?, generation = ?, updated_at = ?, updated_by = ? WHERE id = ?`,
 		o.Desired, o.Generation, ms, c.Caller, i.ID)
+}
+
+// checkCredential refuses a release with another version of the database's password
+// than the role has.
+func (q querier) checkCredential(ctx context.Context, id domain.InstallationID, r domain.Release) error {
+	d, err := q.database(ctx, `installation_id = ?`, id)
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for i, c := range r.Components {
+		if err := d.CheckSecretFiles(c.SecretFiles, fmt.Sprintf("release.components[%d]", i)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (q querier) addRevision(ctx context.Context, c domain.Change, o *domain.Operation) error {
@@ -237,6 +292,33 @@ func (q querier) addRevision(ctx context.Context, c domain.Change, o *domain.Ope
 	return q.exec(ctx, `INSERT INTO revisions (id, installation_id, project_id, sequence, document, created_at, created_by)
 		VALUES (?, ?, ?, (SELECT COALESCE(MAX(sequence), 0) + 1 FROM revisions WHERE installation_id = ?), ?, ?, ?)`,
 		o.Revision, o.InstallationID, c.ProjectID, o.InstallationID, string(document), o.CreatedAt.UnixMilli(), c.Caller)
+}
+
+// allStopped finds installations that should go, and of which nothing runs.
+const allStopped = ` FROM installations i WHERE i.uninstall_requested <> 0 AND i.uninstalled_at = 0
+	AND i.observed_generation = i.generation AND i.observed_state = 'stopped'
+	AND NOT EXISTS (SELECT 1 FROM databases d WHERE d.installation_id = i.id AND (d.state <> 'retained' OR d.writer <> 0))`
+
+// Uninstalling implements domain.UninstallStore.
+func (s *Store) Uninstalling(ctx context.Context) ([]domain.InstallationID, error) {
+	return all(ctx, s.reader(), func(scan func(...any) error) (id domain.InstallationID, err error) { return id, scan(&id) },
+		`SELECT i.id`+allStopped+` ORDER BY i.id`)
+}
+
+// FinishUninstall implements domain.UninstallStore. The enrollment stays bound, so
+// the next installation with the slug needs one of its own.
+func (s *Store) FinishUninstall(ctx context.Context, id domain.InstallationID) error {
+	return s.tx(ctx, func(q querier) error {
+		done, err := q.exists(ctx, `SELECT i.id`+allStopped+` AND i.id = ?`, id)
+		if err != nil {
+			return err
+		}
+		if !done {
+			return fmt.Errorf("installation %s can't be finished: %w", id, domain.ErrStale)
+		}
+		ms := now()
+		return q.exec(ctx, `UPDATE installations SET uninstalled_at = ?, updated_at = ?, released_slug = slug, slug = slug || ' ' || id WHERE id = ?`, ms, ms, id)
+	})
 }
 
 // Installation implements domain.InstallationReader.
@@ -255,10 +337,14 @@ func (s *Store) OpenOperation(ctx context.Context, id domain.InstallationID) (do
 }
 
 // Revision implements domain.InstallationReader.
-func (s *Store) Revision(ctx context.Context, id domain.RevisionID) (r domain.Revision, err error) {
+func (s *Store) Revision(ctx context.Context, id domain.RevisionID) (domain.Revision, error) {
+	return s.reader().revision(ctx, id)
+}
+
+func (q querier) revision(ctx context.Context, id domain.RevisionID) (r domain.Revision, err error) {
 	var document string
 	var created int64
-	err = s.reader().row(ctx, `SELECT id, installation_id, project_id, sequence, document, created_at, created_by FROM revisions WHERE id = ?`,
+	err = q.row(ctx, `SELECT id, installation_id, project_id, sequence, document, created_at, created_by FROM revisions WHERE id = ?`,
 		id).Scan(&r.ID, &r.InstallationID, &r.ProjectID, &r.Sequence, &document, &created, &r.CreatedBy)
 	if err != nil {
 		return r, fmt.Errorf("revision %s: %w", id, notFound(err))
@@ -270,7 +356,9 @@ func (s *Store) Revision(ctx context.Context, id domain.RevisionID) (r domain.Re
 // OpenOperations implements domain.OperationQueue.
 func (s *Store) OpenOperations(ctx context.Context, limit int) ([]domain.Operation, error) {
 	return all(ctx, s.reader(), scanOperation,
-		`SELECT `+operationColumns+` FROM operations WHERE status IN `+openStatuses+` ORDER BY updated_at, id LIMIT ?`, limit)
+		`SELECT `+operationColumns+` FROM operations WHERE status IN `+openStatuses+` AND NOT EXISTS (
+			SELECT 1 FROM tasks t WHERE t.installation_id = operations.installation_id AND t.generation = operations.generation
+			AND t.state IN ('pending', 'blocked') AND t.kind IN ('db_restore', 'db_rotate_credentials')) ORDER BY updated_at, id LIMIT ?`, limit)
 }
 
 // CompleteOperation implements domain.OperationQueue.

@@ -43,12 +43,26 @@ var (
 	ErrStartupTimeout = errors.New("a component didn't become ready in time")
 	// ErrSecretsMissing means that a secret version can't be resolved.
 	ErrSecretsMissing = errors.New("a secret version can't be resolved")
+	// ErrUninstalled means that the installation is gone for good, or going.
+	ErrUninstalled = errors.New("uninstalled")
+	// ErrSingleWriter means that something else may still write to a drive.
+	ErrSingleWriter = errors.New("another writer may still have the drive")
+	// ErrOutcomeUnknown means that something may have happened, wholly or in part.
+	ErrOutcomeUnknown = errors.New("the outcome is unknown")
+	// ErrNotAutomatic means that a migration needs a person.
+	ErrNotAutomatic = errors.New("not run automatically")
+	// ErrJobFailed means that a job ended without success.
+	ErrJobFailed = errors.New("the job failed")
+	// ErrRollbackBlocked means that there is no way back to a revision.
+	ErrRollbackBlocked = errors.New("rollback blocked")
+	// ErrUnhealthy means that a restored database didn't pass its check.
+	ErrUnhealthy = errors.New("the restored database failed its check")
 )
 
 // FieldError is an error about one field of a request.
 type FieldError struct {
 	Field, Problem string
-	Kind           error // ErrInvalid or ErrPermissionDenied
+	Kind           error // such as ErrInvalid or ErrPermissionDenied
 }
 
 func (e *FieldError) Error() string { return e.Field + ": " + e.Problem }
@@ -58,6 +72,10 @@ func (e *FieldError) Unwrap() error { return e.Kind }
 
 func invalid(field, format string, args ...any) error {
 	return &FieldError{Field: field, Problem: fmt.Sprintf(format, args...), Kind: ErrInvalid}
+}
+
+func denied(field, problem string) error {
+	return &FieldError{Field: field, Problem: problem, Kind: ErrPermissionDenied}
 }
 
 // StaleGenerationError is the ErrStale of a request based on an old generation.

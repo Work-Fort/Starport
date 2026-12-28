@@ -56,6 +56,11 @@ var (
 	_ domain.InstallationLister = (*Store)(nil)
 	_ domain.OperationQueue     = (*Store)(nil)
 	_ domain.RuntimeStore       = (*Store)(nil)
+	_ domain.UninstallStore     = (*Store)(nil)
+	_ domain.DatabaseStore      = (*Store)(nil)
+	_ domain.TaskStore          = (*Store)(nil)
+	_ domain.JobStore           = (*Store)(nil)
+	_ domain.Approvals          = (*Store)(nil)
 )
 
 // IsPostgres reports whether db is a PostgreSQL URL and not a file.
@@ -234,6 +239,19 @@ func (q querier) row(ctx context.Context, query string, args ...any) *sql.Row {
 func (q querier) exec(ctx context.Context, query string, args ...any) error {
 	_, err := q.db.ExecContext(ctx, q.s.rebind(query), args...)
 	return err
+}
+
+// change is exec for a statement that has to change something. If it doesn't, the
+// error is otherwise.
+func (q querier) change(ctx context.Context, otherwise error, query string, args ...any) error {
+	r, err := q.db.ExecContext(ctx, q.s.rebind(query), args...)
+	if err != nil {
+		return err
+	}
+	if n, err := r.RowsAffected(); err != nil || n > 0 {
+		return err
+	}
+	return otherwise
 }
 
 func (q querier) exists(ctx context.Context, query string, args ...any) (bool, error) {

@@ -1,0 +1,978 @@
+{
+  "approved": {
+    "network_ref": "net_1",
+    "jobs": [
+      {
+        "purpose": "ONE_SHOT_JOB_PURPOSE_AD_HOC_BOOTSTRAP",
+        "image": {
+          "factory_repository_id": "repo_migrate",
+          "digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+        },
+        "network_ref": "net_1",
+        "secrets": [
+          {
+            "ref_id": "sec_db",
+            "version": "ver_1"
+          }
+        ]
+      },
+      {
+        "purpose": "ONE_SHOT_JOB_PURPOSE_PRE_SWITCH_MIGRATION",
+        "image": {
+          "factory_repository_id": "repo_migrate",
+          "digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+        },
+        "network_ref": "net_1",
+        "secrets": [
+          {
+            "ref_id": "sec_db",
+            "version": "ver_1"
+          }
+        ]
+      },
+      {
+        "purpose": "ONE_SHOT_JOB_PURPOSE_PRE_SWITCH_MIGRATION",
+        "image": {
+          "factory_repository_id": "repo_migrate",
+          "digest": "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        },
+        "network_ref": "net_2",
+        "secrets": [
+          {
+            "ref_id": "sec_db",
+            "version": "ver_1"
+          }
+        ]
+      },
+      {
+        "purpose": "ONE_SHOT_JOB_PURPOSE_AD_HOC_MAINTENANCE",
+        "image": {
+          "factory_repository_id": "repo_tools",
+          "digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        },
+        "network_ref": "net_1",
+        "secrets": []
+      }
+    ]
+  },
+  "call_sequences": [
+    {
+      "id": "job-authority",
+      "title": "Write or admin access doesn't run a job, and run_job only runs what is approved",
+      "calls": [
+        {
+          "grants": [
+            "project:prj_1 starport:write"
+          ],
+          "project_id": "prj_1",
+          "route": "/jobs",
+          "idempotency_key": "a",
+          "installation_id": "spi_1",
+          "expected_generation": "1",
+          "image": {
+            "factory_repository_id": "repo_migrate",
+            "digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+          },
+          "secrets": [
+            {
+              "ref_id": "sec_db",
+              "version": "ver_1"
+            }
+          ],
+          "status": 403,
+          "error": "STARPORT_ERROR_CODE_PERMISSION_DENIED",
+          "purpose": "ONE_SHOT_JOB_PURPOSE_AD_HOC_BOOTSTRAP"
+        },
+        {
+          "grants": [
+            "project:prj_1 starport:admin"
+          ],
+          "project_id": "prj_1",
+          "route": "/jobs",
+          "idempotency_key": "a",
+          "installation_id": "spi_1",
+          "expected_generation": "1",
+          "image": {
+            "factory_repository_id": "repo_migrate",
+            "digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+          },
+          "secrets": [
+            {
+              "ref_id": "sec_db",
+              "version": "ver_1"
+            }
+          ],
+          "status": 403,
+          "error": "STARPORT_ERROR_CODE_PERMISSION_DENIED",
+          "purpose": "ONE_SHOT_JOB_PURPOSE_AD_HOC_BOOTSTRAP"
+        },
+        {
+          "grants": [
+            "installation:spi_1 starport:read",
+            "installation:spi_1 starport:run_job"
+          ],
+          "project_id": "prj_1",
+          "route": "/jobs",
+          "idempotency_key": "a",
+          "installation_id": "spi_1",
+          "expected_generation": "1",
+          "image": {
+            "factory_repository_id": "repo_migrate",
+            "digest": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+          },
+          "secrets": [
+            {
+              "ref_id": "sec_db",
+              "version": "ver_1"
+            }
+          ],
+          "field": "job.image",
+          "status": 403,
+          "error": "STARPORT_ERROR_CODE_PERMISSION_DENIED",
+          "purpose": "ONE_SHOT_JOB_PURPOSE_AD_HOC_BOOTSTRAP"
+        },
+        {
+          "grants": [
+            "installation:spi_1 starport:read",
+            "installation:spi_1 starport:run_job"
+          ],
+          "project_id": "prj_1",
+          "route": "/jobs",
+          "idempotency_key": "a",
+          "installation_id": "spi_1",
+          "expected_generation": "1",
+          "image": {
+            "factory_repository_id": "repo_migrate",
+            "digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+          },
+          "secrets": [
+            {
+              "ref_id": "sec_master",
+              "version": "ver_1"
+            }
+          ],
+          "field": "job.secret_files[0]",
+          "status": 403,
+          "error": "STARPORT_ERROR_CODE_PERMISSION_DENIED",
+          "purpose": "ONE_SHOT_JOB_PURPOSE_AD_HOC_BOOTSTRAP"
+        },
+        {
+          "grants": [
+            "installation:spi_1 starport:read",
+            "installation:spi_1 starport:run_job"
+          ],
+          "project_id": "prj_1",
+          "installation_id": "spi_1",
+          "route": "/jobs",
+          "idempotency_key": "a",
+          "expected_generation": "1",
+          "purpose": "ONE_SHOT_JOB_PURPOSE_AD_HOC_BOOTSTRAP",
+          "image": {
+            "factory_repository_id": "repo_migrate",
+            "digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+          },
+          "secrets": [
+            {
+              "ref_id": "sec_db",
+              "version": "ver_0"
+            }
+          ],
+          "status": 403,
+          "error": "STARPORT_ERROR_CODE_PERMISSION_DENIED",
+          "field": "job.secret_files[0]"
+        },
+        {
+          "grants": [
+            "installation:spi_1 starport:read",
+            "installation:spi_1 starport:run_job"
+          ],
+          "project_id": "prj_1",
+          "installation_id": "spi_1",
+          "route": "/jobs",
+          "idempotency_key": "a",
+          "expected_generation": "1",
+          "purpose": "ONE_SHOT_JOB_PURPOSE_AD_HOC_MAINTENANCE",
+          "image": {
+            "factory_repository_id": "repo_migrate",
+            "digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+          },
+          "secrets": [
+            {
+              "ref_id": "sec_db",
+              "version": "ver_1"
+            }
+          ],
+          "status": 403,
+          "error": "STARPORT_ERROR_CODE_PERMISSION_DENIED",
+          "field": "job.image"
+        },
+        {
+          "grants": [
+            "installation:spi_1 starport:read",
+            "installation:spi_1 starport:run_job"
+          ],
+          "project_id": "prj_1",
+          "route": "/jobs",
+          "idempotency_key": "a",
+          "installation_id": "spi_1",
+          "expected_generation": "1",
+          "image": {
+            "factory_repository_id": "repo_migrate",
+            "digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+          },
+          "secrets": [
+            {
+              "ref_id": "sec_db",
+              "version": "ver_1"
+            }
+          ],
+          "status": 202,
+          "operation_id": "spo_1",
+          "generation": "1",
+          "purpose": "ONE_SHOT_JOB_PURPOSE_AD_HOC_BOOTSTRAP"
+        },
+        {
+          "grants": [
+            "installation:spi_1 starport:read",
+            "installation:spi_1 starport:run_job"
+          ],
+          "project_id": "prj_1",
+          "route": "/stop",
+          "idempotency_key": "b",
+          "installation_id": "spi_1",
+          "expected_generation": "1",
+          "status": 403,
+          "error": "STARPORT_ERROR_CODE_PERMISSION_DENIED"
+        }
+      ]
+    }
+  ],
+  "migrations": [
+    {
+      "id": "first",
+      "title": "Nothing is recorded",
+      "kind": "OPERATION_KIND_ROLLOUT",
+      "rollout": {
+        "rollout_operation_id": "spo_2",
+        "target_revision_id": "spr_2",
+        "database_id": "spd_1"
+      },
+      "approval": "approved",
+      "action": "run"
+    },
+    {
+      "id": "lost-reply-completed",
+      "title": "It had completed: go on, never run it again",
+      "kind": "OPERATION_KIND_ROLLOUT",
+      "rollout": {
+        "rollout_operation_id": "spo_2",
+        "target_revision_id": "spr_2",
+        "database_id": "spd_1"
+      },
+      "approval": "approved",
+      "recorded": {
+        "migration": {
+          "rollout_operation_id": "spo_2",
+          "target_revision_id": "spr_2",
+          "database_id": "spd_1"
+        },
+        "state": "ONE_SHOT_JOB_STATE_SUCCEEDED"
+      },
+      "action": "switch"
+    },
+    {
+      "id": "still-running",
+      "kind": "OPERATION_KIND_ROLLOUT",
+      "rollout": {
+        "rollout_operation_id": "spo_2",
+        "target_revision_id": "spr_2",
+        "database_id": "spd_1"
+      },
+      "approval": "approved",
+      "recorded": {
+        "migration": {
+          "rollout_operation_id": "spo_2",
+          "target_revision_id": "spr_2",
+          "database_id": "spd_1"
+        },
+        "state": "ONE_SHOT_JOB_STATE_RUNNING"
+      },
+      "action": "wait"
+    },
+    {
+      "id": "unknown",
+      "title": "The old revision keeps serving",
+      "kind": "OPERATION_KIND_ROLLOUT",
+      "rollout": {
+        "rollout_operation_id": "spo_2",
+        "target_revision_id": "spr_2",
+        "database_id": "spd_1"
+      },
+      "approval": "approved",
+      "recorded": {
+        "migration": {
+          "rollout_operation_id": "spo_2",
+          "target_revision_id": "spr_2",
+          "database_id": "spd_1"
+        },
+        "state": "ONE_SHOT_JOB_STATE_OUTCOME_UNKNOWN"
+      },
+      "action": "block",
+      "error": "STARPORT_ERROR_CODE_MIGRATION_OUTCOME_UNKNOWN"
+    },
+    {
+      "id": "failed",
+      "kind": "OPERATION_KIND_ROLLOUT",
+      "rollout": {
+        "rollout_operation_id": "spo_2",
+        "target_revision_id": "spr_2",
+        "database_id": "spd_1"
+      },
+      "approval": "approved",
+      "recorded": {
+        "migration": {
+          "rollout_operation_id": "spo_2",
+          "target_revision_id": "spr_2",
+          "database_id": "spd_1"
+        },
+        "state": "ONE_SHOT_JOB_STATE_FAILED"
+      },
+      "action": "fail",
+      "error": "STARPORT_ERROR_CODE_JOB_FAILED"
+    },
+    {
+      "id": "other-revision",
+      "title": "A run for another revision says nothing",
+      "kind": "OPERATION_KIND_ROLLOUT",
+      "rollout": {
+        "rollout_operation_id": "spo_2",
+        "target_revision_id": "spr_2",
+        "database_id": "spd_1"
+      },
+      "approval": "approved",
+      "recorded": {
+        "migration": {
+          "rollout_operation_id": "spo_2",
+          "target_revision_id": "spr_1",
+          "database_id": "spd_1"
+        },
+        "state": "ONE_SHOT_JOB_STATE_SUCCEEDED"
+      },
+      "action": "run"
+    },
+    {
+      "id": "other-database",
+      "kind": "OPERATION_KIND_ROLLOUT",
+      "rollout": {
+        "rollout_operation_id": "spo_2",
+        "target_revision_id": "spr_2",
+        "database_id": "spd_1"
+      },
+      "approval": "approved",
+      "recorded": {
+        "migration": {
+          "rollout_operation_id": "spo_2",
+          "target_revision_id": "spr_2",
+          "database_id": "spd_2"
+        },
+        "state": "ONE_SHOT_JOB_STATE_SUCCEEDED"
+      },
+      "action": "run"
+    },
+    {
+      "id": "other-rollout",
+      "kind": "OPERATION_KIND_ROLLOUT",
+      "rollout": {
+        "rollout_operation_id": "spo_2",
+        "target_revision_id": "spr_2",
+        "database_id": "spd_1"
+      },
+      "approval": "approved",
+      "recorded": {
+        "migration": {
+          "rollout_operation_id": "spo_1",
+          "target_revision_id": "spr_2",
+          "database_id": "spd_1"
+        },
+        "state": "ONE_SHOT_JOB_STATE_SUCCEEDED"
+      },
+      "action": "run"
+    },
+    {
+      "id": "approval-revoked",
+      "title": "Checked again before the start, also after a restart: nothing runs",
+      "kind": "OPERATION_KIND_ROLLOUT",
+      "rollout": {
+        "rollout_operation_id": "spo_2",
+        "target_revision_id": "spr_2",
+        "database_id": "spd_1"
+      },
+      "approval": "revoked",
+      "action": "fail",
+      "error": "STARPORT_ERROR_CODE_PERMISSION_DENIED"
+    },
+    {
+      "id": "approval-unavailable",
+      "title": "Nothing runs until it can be checked",
+      "kind": "OPERATION_KIND_ROLLOUT",
+      "rollout": {
+        "rollout_operation_id": "spo_2",
+        "target_revision_id": "spr_2",
+        "database_id": "spd_1"
+      },
+      "approval": "unavailable",
+      "action": "block",
+      "error": "STARPORT_ERROR_CODE_UNAVAILABLE"
+    },
+    {
+      "id": "approval-revoked-after-completion",
+      "title": "There is nothing left to start",
+      "kind": "OPERATION_KIND_ROLLOUT",
+      "rollout": {
+        "rollout_operation_id": "spo_2",
+        "target_revision_id": "spr_2",
+        "database_id": "spd_1"
+      },
+      "approval": "revoked",
+      "recorded": {
+        "migration": {
+          "rollout_operation_id": "spo_2",
+          "target_revision_id": "spr_2",
+          "database_id": "spd_1"
+        },
+        "state": "ONE_SHOT_JOB_STATE_SUCCEEDED"
+      },
+      "action": "switch"
+    },
+    {
+      "id": "approval-revoked-unknown",
+      "title": "A revoked approval doesn't settle what happened",
+      "kind": "OPERATION_KIND_ROLLOUT",
+      "rollout": {
+        "rollout_operation_id": "spo_2",
+        "target_revision_id": "spr_2",
+        "database_id": "spd_1"
+      },
+      "approval": "revoked",
+      "recorded": {
+        "migration": {
+          "rollout_operation_id": "spo_2",
+          "target_revision_id": "spr_2",
+          "database_id": "spd_1"
+        },
+        "state": "ONE_SHOT_JOB_STATE_OUTCOME_UNKNOWN"
+      },
+      "action": "block",
+      "error": "STARPORT_ERROR_CODE_MIGRATION_OUTCOME_UNKNOWN"
+    },
+    {
+      "id": "not-by-db-rotate-credentials",
+      "title": "The pre_switch_job of the revision isn't run again",
+      "kind": "OPERATION_KIND_DB_ROTATE_CREDENTIALS",
+      "rollout": {
+        "rollout_operation_id": "spo_3",
+        "target_revision_id": "spr_3",
+        "database_id": "spd_1"
+      },
+      "approval": "approved",
+      "recorded": {
+        "migration": {
+          "rollout_operation_id": "spo_2",
+          "target_revision_id": "spr_2",
+          "database_id": "spd_1"
+        },
+        "state": "ONE_SHOT_JOB_STATE_SUCCEEDED"
+      },
+      "action": "switch"
+    },
+    {
+      "id": "not-by-rollback",
+      "title": "The pre_switch_job of the revision isn't run again",
+      "kind": "OPERATION_KIND_ROLLBACK",
+      "rollout": {
+        "rollout_operation_id": "spo_3",
+        "target_revision_id": "spr_3",
+        "database_id": "spd_1"
+      },
+      "approval": "approved",
+      "recorded": {
+        "migration": {
+          "rollout_operation_id": "spo_2",
+          "target_revision_id": "spr_2",
+          "database_id": "spd_1"
+        },
+        "state": "ONE_SHOT_JOB_STATE_SUCCEEDED"
+      },
+      "action": "switch"
+    },
+    {
+      "id": "not-by-start",
+      "title": "The pre_switch_job of the revision isn't run again",
+      "kind": "OPERATION_KIND_START",
+      "rollout": {
+        "rollout_operation_id": "spo_3",
+        "target_revision_id": "spr_3",
+        "database_id": "spd_1"
+      },
+      "approval": "approved",
+      "recorded": {
+        "migration": {
+          "rollout_operation_id": "spo_2",
+          "target_revision_id": "spr_2",
+          "database_id": "spd_1"
+        },
+        "state": "ONE_SHOT_JOB_STATE_SUCCEEDED"
+      },
+      "action": "switch"
+    },
+    {
+      "id": "not-by-db-restore",
+      "title": "The pre_switch_job of the revision isn't run again",
+      "kind": "OPERATION_KIND_DB_RESTORE",
+      "rollout": {
+        "rollout_operation_id": "spo_3",
+        "target_revision_id": "spr_3",
+        "database_id": "spd_1"
+      },
+      "approval": "approved",
+      "recorded": {
+        "migration": {
+          "rollout_operation_id": "spo_2",
+          "target_revision_id": "spr_2",
+          "database_id": "spd_1"
+        },
+        "state": "ONE_SHOT_JOB_STATE_SUCCEEDED"
+      },
+      "action": "switch"
+    }
+  ],
+  "credentials": {
+    "database": {
+      "role_name": "app",
+      "credential_ref_id": "sec_db",
+      "credential_version": "ver_1",
+      "retired_versions": [
+        "ver_0"
+      ]
+    },
+    "cases": [
+      {
+        "id": "rollout-same",
+        "base": "rollout",
+        "status": 202,
+        "after": {
+          "credential_version": "ver_1",
+          "retired_versions": [
+            "ver_0"
+          ]
+        }
+      },
+      {
+        "id": "rollout-older-image",
+        "title": "The way back to an older image: a new release with the present credential",
+        "base": "rollout",
+        "changes": [
+          {
+            "path": [
+              "release",
+              "components",
+              1,
+              "image",
+              "digest"
+            ],
+            "value": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+          },
+          {
+            "path": [
+              "release",
+              "pre_switch_job"
+            ]
+          }
+        ],
+        "status": 202,
+        "after": {
+          "credential_version": "ver_1",
+          "retired_versions": [
+            "ver_0"
+          ]
+        }
+      },
+      {
+        "id": "rollout-retired-version",
+        "base": "rollout",
+        "changes": [
+          {
+            "path": [
+              "release",
+              "database",
+              "credential_version"
+            ],
+            "value": "ver_0"
+          },
+          {
+            "path": [
+              "release",
+              "components",
+              1,
+              "secret_files",
+              0,
+              "version"
+            ],
+            "value": "ver_0"
+          },
+          {
+            "path": [
+              "release",
+              "pre_switch_job",
+              "secret_files",
+              0,
+              "version"
+            ],
+            "value": "ver_0"
+          }
+        ],
+        "status": 400,
+        "error": "STARPORT_ERROR_CODE_INVALID_ARGUMENT",
+        "field": "release.database.credential_version",
+        "after": {
+          "credential_version": "ver_1",
+          "retired_versions": [
+            "ver_0"
+          ]
+        }
+      },
+      {
+        "id": "rollout-new-version",
+        "title": "Only a rotation changes it",
+        "base": "rollout",
+        "changes": [
+          {
+            "path": [
+              "release",
+              "database",
+              "credential_version"
+            ],
+            "value": "ver_2"
+          },
+          {
+            "path": [
+              "release",
+              "components",
+              1,
+              "secret_files",
+              0,
+              "version"
+            ],
+            "value": "ver_2"
+          },
+          {
+            "path": [
+              "release",
+              "pre_switch_job",
+              "secret_files",
+              0,
+              "version"
+            ],
+            "value": "ver_2"
+          }
+        ],
+        "status": 400,
+        "error": "STARPORT_ERROR_CODE_INVALID_ARGUMENT",
+        "field": "release.database.credential_version",
+        "after": {
+          "credential_version": "ver_1",
+          "retired_versions": [
+            "ver_0"
+          ]
+        }
+      },
+      {
+        "id": "rollout-other-role",
+        "base": "rollout",
+        "changes": [
+          {
+            "path": [
+              "release",
+              "database",
+              "role_name"
+            ],
+            "value": "app2"
+          }
+        ],
+        "status": 400,
+        "error": "STARPORT_ERROR_CODE_INVALID_ARGUMENT",
+        "field": "release.database.role_name",
+        "after": {
+          "credential_version": "ver_1",
+          "retired_versions": [
+            "ver_0"
+          ]
+        }
+      },
+      {
+        "id": "rollout-other-secret",
+        "base": "rollout",
+        "changes": [
+          {
+            "path": [
+              "release",
+              "database",
+              "credential_ref_id"
+            ],
+            "value": "sec_db2"
+          }
+        ],
+        "status": 400,
+        "error": "STARPORT_ERROR_CODE_INVALID_ARGUMENT",
+        "field": "release.database.credential_ref_id",
+        "after": {
+          "credential_version": "ver_1",
+          "retired_versions": [
+            "ver_0"
+          ]
+        }
+      },
+      {
+        "id": "rollout-retired-file",
+        "title": "Also in a release that doesn't name the database",
+        "base": "rollout",
+        "changes": [
+          {
+            "path": [
+              "release",
+              "database"
+            ]
+          },
+          {
+            "path": [
+              "release",
+              "pre_switch_job"
+            ]
+          },
+          {
+            "path": [
+              "release",
+              "components",
+              1,
+              "secret_files",
+              0,
+              "version"
+            ],
+            "value": "ver_0"
+          }
+        ],
+        "status": 400,
+        "error": "STARPORT_ERROR_CODE_INVALID_ARGUMENT",
+        "field": "release.components[1].secret_files[0].version",
+        "after": {
+          "credential_version": "ver_1",
+          "retired_versions": [
+            "ver_0"
+          ]
+        }
+      },
+      {
+        "id": "job-retired-file",
+        "base": "job",
+        "changes": [
+          {
+            "path": [
+              "job",
+              "secret_files",
+              0,
+              "version"
+            ],
+            "value": "ver_0"
+          }
+        ],
+        "status": 400,
+        "error": "STARPORT_ERROR_CODE_INVALID_ARGUMENT",
+        "field": "job.secret_files[0].version",
+        "after": {
+          "credential_version": "ver_1",
+          "retired_versions": [
+            "ver_0"
+          ]
+        }
+      },
+      {
+        "id": "rollback-same",
+        "base": "rollback",
+        "target": {
+          "role_name": "app",
+          "credential_ref_id": "sec_db",
+          "credential_version": "ver_1"
+        },
+        "status": 202,
+        "after": {
+          "credential_version": "ver_1",
+          "retired_versions": [
+            "ver_0"
+          ]
+        }
+      },
+      {
+        "id": "rollback-across-rotation",
+        "title": "The old password never comes back",
+        "base": "rollback",
+        "target": {
+          "role_name": "app",
+          "credential_ref_id": "sec_db",
+          "credential_version": "ver_0"
+        },
+        "status": 409,
+        "error": "STARPORT_ERROR_CODE_ROLLBACK_BLOCKED",
+        "after": {
+          "credential_version": "ver_1",
+          "retired_versions": [
+            "ver_0"
+          ]
+        }
+      },
+      {
+        "id": "rollback-other-role",
+        "base": "rollback",
+        "target": {
+          "role_name": "app0",
+          "credential_ref_id": "sec_db",
+          "credential_version": "ver_1"
+        },
+        "status": 409,
+        "error": "STARPORT_ERROR_CODE_ROLLBACK_BLOCKED",
+        "after": {
+          "credential_version": "ver_1",
+          "retired_versions": [
+            "ver_0"
+          ]
+        }
+      },
+      {
+        "id": "rollback-other-secret",
+        "base": "rollback",
+        "target": {
+          "role_name": "app",
+          "credential_ref_id": "sec_db0",
+          "credential_version": "ver_1"
+        },
+        "status": 409,
+        "error": "STARPORT_ERROR_CODE_ROLLBACK_BLOCKED",
+        "after": {
+          "credential_version": "ver_1",
+          "retired_versions": [
+            "ver_0"
+          ]
+        }
+      },
+      {
+        "id": "rollback-retired-file",
+        "title": "A revision without a database whose component has the old password",
+        "base": "rollback",
+        "target": {
+          "secret_files": [
+            {
+              "filename": "db-password",
+              "ref_id": "sec_db",
+              "version": "ver_0"
+            }
+          ]
+        },
+        "status": 409,
+        "error": "STARPORT_ERROR_CODE_ROLLBACK_BLOCKED",
+        "after": {
+          "credential_version": "ver_1",
+          "retired_versions": [
+            "ver_0"
+          ]
+        }
+      },
+      {
+        "id": "rotate",
+        "base": "rotate",
+        "status": 202,
+        "after": {
+          "credential_version": "ver_2",
+          "retired_versions": [
+            "ver_0",
+            "ver_1"
+          ]
+        }
+      },
+      {
+        "id": "rotate-to-present",
+        "base": "rotate",
+        "changes": [
+          {
+            "path": [
+              "credential_version"
+            ],
+            "value": "ver_1"
+          }
+        ],
+        "status": 400,
+        "error": "STARPORT_ERROR_CODE_INVALID_ARGUMENT",
+        "field": "credential_version",
+        "after": {
+          "credential_version": "ver_1",
+          "retired_versions": [
+            "ver_0"
+          ]
+        }
+      },
+      {
+        "id": "rotate-to-retired",
+        "title": "Not for an administrator either",
+        "base": "rotate",
+        "changes": [
+          {
+            "path": [
+              "credential_version"
+            ],
+            "value": "ver_0"
+          }
+        ],
+        "status": 400,
+        "error": "STARPORT_ERROR_CODE_INVALID_ARGUMENT",
+        "field": "credential_version",
+        "after": {
+          "credential_version": "ver_1",
+          "retired_versions": [
+            "ver_0"
+          ]
+        }
+      },
+      {
+        "id": "restore-before-rotation",
+        "title": "The backup has the old password; the role gets the present one before it serves",
+        "base": "restore",
+        "backup_credential_version": "ver_0",
+        "status": 202,
+        "after": {
+          "credential_version": "ver_1",
+          "retired_versions": [
+            "ver_0"
+          ]
+        },
+        "serves": true
+      },
+      {
+        "id": "restore-without-secret",
+        "title": "It waits, and doesn't serve with the old password",
+        "base": "restore",
+        "backup_credential_version": "ver_0",
+        "secret_missing": true,
+        "status": 202,
+        "after": {
+          "credential_version": "ver_1",
+          "retired_versions": [
+            "ver_0"
+          ]
+        },
+        "serves": false,
+        "operation": {
+          "state": "OPERATION_STATE_BLOCKED",
+          "error": "STARPORT_ERROR_CODE_SECRETS_MISSING"
+        }
+      }
+    ]
+  }
+}

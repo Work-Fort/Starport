@@ -15,7 +15,10 @@ type PinSubject string
 const (
 	SubjectComponent PinSubject = "component"
 	SubjectDatabase  PinSubject = "database"
-	SubjectJob       PinSubject = "job"
+	SubjectJob       PinSubject = "job" // of a release
+	// SubjectAdHocJob is apart, since a job that a person asks for can have the name
+	// of one that is in the release.
+	SubjectAdHocJob PinSubject = "adhoc"
 )
 
 // PinPurpose says why an image is kept.
@@ -56,6 +59,12 @@ func (p Pin) key() [3]string { return [3]string{string(p.Subject), p.Name, strin
 
 // Same reports whether both are the pin of the same name and repository.
 func (p Pin) Same(o Pin) bool { return p.key() == o.key() && p.Image.Repository == o.Image.Repository }
+
+// stays reports whether only another pin of the same name takes the place of p:
+// the database outlives the releases, and ad hoc jobs are in none.
+func (p Pin) stays() bool {
+	return p.Purpose == PinDeployed && (p.Subject == SubjectDatabase || p.Subject == SubjectAdHocJob)
+}
 
 // images returns a pin of purpose for each image of the release.
 func (r Release) images(purpose PinPurpose) []Pin {
@@ -121,6 +130,7 @@ func SettlePins(active *Release, held []Pin, now time.Time) PinPlan {
 			if active == nil || (!h.KeepUntil.IsZero() && now.After(h.KeepUntil)) {
 				plan.Remove = append(plan.Remove, h)
 			}
+		case h.stays() && (active == nil || !slices.ContainsFunc(active.images(PinDeployed), func(p Pin) bool { return p.key() == h.key() })):
 		case active == nil || !slices.ContainsFunc(active.images(PinDeployed), h.Same):
 			plan.Remove = append(plan.Remove, h)
 		}
@@ -136,7 +146,7 @@ func replaced(held, keep []Pin) []Pin {
 		if slices.ContainsFunc(keep, h.Same) {
 			continue
 		}
-		if h.Purpose == PinDeployed || slices.ContainsFunc(keep, func(k Pin) bool { return k.key() == h.key() }) {
+		if h.Purpose == PinDeployed && !h.stays() || slices.ContainsFunc(keep, func(k Pin) bool { return k.key() == h.key() }) {
 			out = append(out, h)
 		}
 	}
