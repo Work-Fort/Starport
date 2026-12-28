@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Package httpapi serves Starport over HTTP.
+package httpapi
+
+import (
+	"bytes"
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"time"
+
+	commonv1 "github.com/Work-Fort/Proto/gen/go/workfort/common/v1"
+	"google.golang.org/protobuf/encoding/protojson"
+
+	"github.com/Work-Fort/Starport/internal/app"
+)
+
+const (
+	// statusHeadless tells Pylon that the service is up and ships no UI.
+	statusHeadless = 267
+	maxBody        = 1 << 20
+)
+
+// API is what the server needs.
+type API struct {
+	Health  *app.Health
+	Version string
+}
+
+// Server returns the server, to listen on addr.
+func (a *API) Server(addr string) *http.Server {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/health", a.health)
+	mux.HandleFunc("GET /ui/health", a.manifest)
+	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { writeError(w, http.StatusNotFound, "not found") })
+	return &http.Server{
+		Addr:              addr,
+		Handler:           http.MaxBytesHandler(http.NewCrossOriginProtection().Handler(mux), maxBody),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+		MaxHeaderBytes:    64 << 10,
+		ErrorLog:          slog.NewLogLogger(slog.Default().Handler(), slog.LevelDebug),
+	}
+}
+
+func (a *API) health(w http.ResponseWriter, r *http.Request) {
+	if !a.Health.OK(r.Context()) {
+		writeError(w, http.StatusServiceUnavailable, "the database does not answer")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (a *API) manifest(w http.ResponseWriter, r *http.Request) {
+	code, status := statusHeadless, "ok"
+	if !a.Health.OK(r.Context()) {
+		code, status = http.StatusServiceUnavailable, "unhealthy"
+	}
+	body, err := protojson.MarshalOptions{UseProtoNames: true, EmitDefaultValues: true}.Marshal(&commonv1.ServiceManifest{
+		Name: "starport", Label: "Starport", Route: "/starport", Display: "nav", Version: &a.Version, Status: &status,
+	})
+	var compact bytes.Buffer // protojson varies its whitespace on purpose
+	if err == nil {
+		err = json.Compact(&compact, body)
+	}
+	if err != nil {
+		slog.Error("encode the manifest", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	writeJSON(w, code, json.RawMessage(compact.Bytes()))
+}
+
+func writeError(w http.ResponseWriter, code int, msg string) {
+	writeJSON(w, code, map[string]string{"error": msg})
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	body, err := json.Marshal(v)
+	if err != nil {
+		slog.Error("encode response", "err", err)
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(code)
+	_, _ = w.Write(body) // the caller may be gone
+}
