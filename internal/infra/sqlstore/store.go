@@ -50,9 +50,12 @@ type Store struct {
 }
 
 var (
-	_ domain.Pinger            = (*Store)(nil)
-	_ domain.InstallationStore = (*Store)(nil)
-	_ domain.OperationQueue    = (*Store)(nil)
+	_ domain.Pinger             = (*Store)(nil)
+	_ domain.Authority          = (*Store)(nil)
+	_ domain.InstallationStore  = (*Store)(nil)
+	_ domain.InstallationLister = (*Store)(nil)
+	_ domain.OperationQueue     = (*Store)(nil)
+	_ domain.RuntimeStore       = (*Store)(nil)
 )
 
 // IsPostgres reports whether db is a PostgreSQL URL and not a file.

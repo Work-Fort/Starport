@@ -9,38 +9,146 @@ type Pinger interface {
 	Ping(ctx context.Context) error
 }
 
-// InstallationStore keeps what was asked for. Each change also records the
-// operation that will bring it about, in the same transaction.
+// TokenVerifier tells who sent a bearer token. It fails with ErrUnauthenticated,
+// or with ErrUnavailable if that can't be determined now.
+type TokenVerifier interface {
+	Verify(token string) (Principal, error)
+}
+
+// Authority says what a principal may do.
+type Authority interface {
+	// Permissions returns those on the project, and with an installation of that
+	// project also those on it.
+	Permissions(ctx context.Context, who Principal, project string, id InstallationID) ([]Permission, error)
+	// MayUseSecret reports whether who may give the secret to an installation.
+	MayUseSecret(ctx context.Context, who Principal, ref string) (bool, error)
+}
+
+// EnrollmentReader reads what operators allow.
+type EnrollmentReader interface {
+	Enrollment(ctx context.Context, id string) (Enrollment, error)
+	// OpenEnrollment returns the one for a project and slug that a new installation
+	// would get.
+	OpenEnrollment(ctx context.Context, project, slug string) (Enrollment, error)
+}
+
+// SettingsReader reads the settings. It fails with ErrUnavailable if there are none.
+type SettingsReader interface {
+	Settings(ctx context.Context) (Settings, error)
+}
+
+// InstallationStore keeps what was asked for.
 type InstallationStore interface {
-	CreateInstallation(ctx context.Context, n NewInstallation) (Installation, Operation, error)
+	// Submit records a change: its operation, generation, revision and idempotency
+	// key, all or none. It looks for the key first, then checks the generation, and
+	// only then the rest.
+	Submit(ctx context.Context, c Change) (Operation, error)
+	// Replay returns the operation that c made before, and ErrNotFound if its key
+	// is new. It fails with ErrIdempotencyMismatch if that was another request.
+	Replay(ctx context.Context, c Change) (Operation, error)
+	InstallationReader
+	Operation(ctx context.Context, id OperationID) (Operation, error)
+}
+
+// InstallationReader reads installations and what belongs to them.
+type InstallationReader interface {
 	Installation(ctx context.Context, id InstallationID) (Installation, error)
-	// SetDesired moves the installation from generation expected to the next one
-	// and supersedes the pending operation. It fails with ErrStale if the
-	// installation is at another generation.
-	SetDesired(ctx context.Context, id InstallationID, expected int64, desired DesiredState) (Operation, error)
+	Revision(ctx context.Context, id RevisionID) (Revision, error)
+	// OpenOperation returns the operation that hasn't ended, or ErrNotFound.
+	OpenOperation(ctx context.Context, id InstallationID) (Operation, error)
+	Units(ctx context.Context, id InstallationID) ([]Unit, error)
+	Pins(ctx context.Context, id InstallationID) ([]Pin, error)
 }
 
 // OperationQueue is what the reconciler works through.
 type OperationQueue interface {
-	// PendingOperations returns up to limit operations, those that were left
-	// alone longest first.
-	PendingOperations(ctx context.Context, limit int) ([]Operation, error)
+	// OpenOperations returns up to limit operations that haven't ended, those that
+	// were left alone longest first.
+	OpenOperations(ctx context.Context, limit int) ([]Operation, error)
 	// CompleteOperation records what was reached. It fails with ErrStale, and
-	// changes nothing, if the operation is no longer pending or reached is not
-	// what it asked for.
+	// changes nothing, if the operation has ended or reached is not what it asked
+	// for.
 	CompleteOperation(ctx context.Context, id OperationID, reached Observation) error
-	// RetryOperation counts a failed attempt and puts the operation last.
-	RetryOperation(ctx context.Context, id OperationID) error
+	// DeferOperation puts an open operation last. A failure blocks it and counts as
+	// an attempt; without one it goes on running.
+	DeferOperation(ctx context.Context, id OperationID, why FailureCode) error
+	// FailOperation ends it. What ran before stays the active revision.
+	FailOperation(ctx context.Context, id OperationID, why FailureCode) error
 }
 
-// Runtime runs installations. It keys them by InstallationID, so that work
-// which was cut off before its result was recorded can be found again.
+// Runtime runs installations.
 type Runtime interface {
-	// Observe returns the zero Observation if there is nothing yet.
-	Observe(ctx context.Context, id InstallationID) (Observation, error)
-	// Apply brings the installation to op's generation. Repeating it is
-	// harmless. It fails with ErrStale if a newer generation was applied.
+	// Apply brings the installation to op's generation. It looks at what is there
+	// first, so repeating it after it was cut off makes nothing twice. It fails with
+	// ErrStale if the operation has ended, and with ErrNotReady if it has to be
+	// called again.
 	Apply(ctx context.Context, op Operation) (Observation, error)
+	// Maintain looks after an installation without an open operation: it removes
+	// what is left over, and gives units back the secrets they have lost.
+	Maintain(ctx context.Context, id InstallationID) error
+}
+
+// RuntimeStore keeps what the runtime made.
+type RuntimeStore interface {
+	InstallationReader
+	EnrollmentReader
+	SettingsReader
+	// CheckOpen fails with ErrStale if the operation has ended.
+	CheckOpen(ctx context.Context, id OperationID) error
+	// AddUnit records a unit, unless it is there, for an operation that must be
+	// open. It returns the recorded one.
+	AddUnit(ctx context.Context, op OperationID, u Unit) (Unit, error)
+	// SaveUnit records what was found out about a unit.
+	SaveUnit(ctx context.Context, u Unit) error
+	RemoveUnit(ctx context.Context, u Unit) error
+	SavePin(ctx context.Context, p Pin) error
+	RemovePin(ctx context.Context, p Pin) error
+}
+
+// InstallationLister finds what to maintain.
+type InstallationLister interface {
+	// SettledInstallations returns up to limit installations without an open
+	// operation whose ID is above after, by ID.
+	SettledInstallations(ctx context.Context, after InstallationID, limit int) ([]InstallationID, error)
+}
+
+// Registry is Factory. It reads with the enrollment's pull credential, and changes
+// pins only with its pin credential and below its prefix. A credential that lacks
+// registry:pin is ErrPermissionDenied: there is no other way to pin.
+type Registry interface {
+	// PullRef returns how to pull the image by its digest.
+	PullRef(ctx context.Context, e Enrollment, image ImageRef) (string, error)
+	// EnsurePin creates or moves the pin and returns its revision.
+	EnsurePin(ctx context.Context, e Enrollment, p Pin) (int64, error)
+	// RemovePin deletes the pin, if it is there.
+	RemovePin(ctx context.Context, e Enrollment, p Pin) error
+}
+
+// Compute is Nexus.
+type Compute interface {
+	// EnsureNetwork returns the network, and makes it if needed. One of that name
+	// that isn't as isolated or has another block is ErrConflict.
+	EnsureNetwork(ctx context.Context, n Network) (Network, error)
+	// Create makes the workload once per key, without starting it.
+	Create(ctx context.Context, w Workload) (Resource, error)
+	// Find returns the resource with a name if it belongs to the unit, and
+	// ErrNotFound if there is none.
+	Find(ctx context.Context, u Unit) (Resource, error)
+	// Start starts it with these secret files and no others.
+	Start(ctx context.Context, id string, files []ResolvedFile) error
+	Stop(ctx context.Context, id string, graceSec int32) error
+	Delete(ctx context.Context, id string) error
+}
+
+// SecretResolver returns the content of an immutable secret version. It fails with
+// ErrSecretsMissing if there is none.
+type SecretResolver interface {
+	ResolveSecret(ctx context.Context, ref, version string) (Secret, error)
+}
+
+// CredentialSource returns Starport's own credentials by name.
+type CredentialSource interface {
+	Credential(ctx context.Context, name string) (Secret, error)
 }
 
 // IngressStore keeps what operators approved, what Starport put behind it, and

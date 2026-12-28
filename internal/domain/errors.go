@@ -4,7 +4,10 @@
 // implement. It imports only the standard library.
 package domain
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+)
 
 // Sentinel errors. Adapters wrap them with %w; match them with errors.Is.
 var (
@@ -14,8 +17,8 @@ var (
 	ErrIdempotencyMismatch = errors.New("the idempotency key was used for something else")
 	// ErrStale means that the installation has moved on to a newer generation.
 	ErrStale = errors.New("superseded by a newer generation")
-	// ErrPermissionDenied means that no operator approved it.
-	ErrPermissionDenied    = errors.New("not approved")
+	// ErrPermissionDenied means that a permission or an operator's approval is missing.
+	ErrPermissionDenied    = errors.New("permission denied")
 	ErrExposureUnsupported = errors.New("not supported")
 	// ErrRouteMismatch means that Pylon's route or endpoint isn't what the
 	// ingress slot and the intent require.
@@ -23,11 +26,56 @@ var (
 	// ErrNodeExposed means that others than the proxy may reach a target, or that
 	// its node doesn't publish it.
 	ErrNodeExposed = errors.New("the node does not publish it to the proxy alone")
-	// ErrUnavailable means that another service gave no answer to rely on. A
-	// change that was asked for may have been made. Try again.
+	// ErrUnavailable means that something can't be determined or reached now. It
+	// is never the answer to a known lack of permission. A change that was asked
+	// for may have been made. Try again.
 	ErrUnavailable = errors.New("unavailable")
 	// ErrStaleRevision means that an endpoint was changed since it was read.
 	ErrStaleRevision = errors.New("the endpoint has changed")
 	// ErrRefused means that another service refused a change, and didn't make it.
 	ErrRefused = errors.New("refused")
+	// ErrInProgress means that another operation hasn't ended.
+	ErrInProgress      = errors.New("another operation is in progress")
+	ErrUnauthenticated = errors.New("no valid identity")
+	// ErrNotReady means that a component is still starting or stopping.
+	ErrNotReady = errors.New("not ready yet")
+	// ErrStartupTimeout means that a component took too long to become ready.
+	ErrStartupTimeout = errors.New("a component didn't become ready in time")
+	// ErrSecretsMissing means that a secret version can't be resolved.
+	ErrSecretsMissing = errors.New("a secret version can't be resolved")
 )
+
+// FieldError is an error about one field of a request.
+type FieldError struct {
+	Field, Problem string
+	Kind           error // ErrInvalid or ErrPermissionDenied
+}
+
+func (e *FieldError) Error() string { return e.Field + ": " + e.Problem }
+
+// Unwrap returns the kind.
+func (e *FieldError) Unwrap() error { return e.Kind }
+
+func invalid(field, format string, args ...any) error {
+	return &FieldError{Field: field, Problem: fmt.Sprintf(format, args...), Kind: ErrInvalid}
+}
+
+// StaleGenerationError is the ErrStale of a request based on an old generation.
+type StaleGenerationError struct{ Current int64 }
+
+func (e *StaleGenerationError) Error() string {
+	return fmt.Sprintf("the installation is at generation %d", e.Current)
+}
+
+// Is makes it an ErrStale.
+func (e *StaleGenerationError) Is(target error) bool { return target == ErrStale }
+
+// InProgressError is an ErrInProgress that names the operation.
+type InProgressError struct{ Operation OperationID }
+
+func (e *InProgressError) Error() string {
+	return fmt.Sprintf("operation %s hasn't ended", e.Operation)
+}
+
+// Is makes it an ErrInProgress.
+func (e *InProgressError) Is(target error) bool { return target == ErrInProgress }

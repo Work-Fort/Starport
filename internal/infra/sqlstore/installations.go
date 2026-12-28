@@ -4,7 +4,8 @@ package sqlstore
 
 import (
 	"context"
-	"database/sql"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,21 +14,25 @@ import (
 )
 
 const (
-	installationColumns = `id, project_id, name, desired, generation, resource_id, observed_generation, observed_state, created_at, updated_at`
-	operationColumns    = `id, installation_id, generation, desired, status, attempts, created_at, updated_at`
+	installationColumns = `id, project_id, slug, display_name, enrollment_id, desired, generation, active_revision_id, resource_id,
+		observed_generation, observed_state, created_at, updated_at, created_by, updated_by`
+	operationColumns = `id, project_id, installation_id, kind, generation, desired, revision_id, idempotency_key, status, failure,
+		attempts, created_at, updated_at, created_by`
+	openStatuses = `('pending', 'running', 'blocked')`
 )
 
 func scanInstallation(scan func(...any) error) (i domain.Installation, err error) {
 	var created, updated int64
-	err = scan(&i.ID, &i.ProjectID, &i.Name, &i.Desired, &i.Generation, &i.Observed.ResourceID,
-		&i.Observed.Generation, &i.Observed.State, &created, &updated)
+	err = scan(&i.ID, &i.ProjectID, &i.Slug, &i.DisplayName, &i.EnrollmentID, &i.Desired, &i.Generation, &i.ActiveRevision,
+		&i.Observed.ResourceID, &i.Observed.Generation, &i.Observed.State, &created, &updated, &i.CreatedBy, &i.UpdatedBy)
 	i.CreatedAt, i.UpdatedAt = at(created), at(updated)
 	return i, notFound(err)
 }
 
 func scanOperation(scan func(...any) error) (o domain.Operation, err error) {
 	var created, updated int64
-	err = scan(&o.ID, &o.InstallationID, &o.Generation, &o.Desired, &o.Status, &o.Attempts, &created, &updated)
+	err = scan(&o.ID, &o.ProjectID, &o.InstallationID, &o.Kind, &o.Generation, &o.Desired, &o.Revision, &o.IdempotencyKey, &o.Status,
+		&o.Failure, &o.Attempts, &created, &updated, &o.CreatedBy)
 	o.CreatedAt, o.UpdatedAt = at(created), at(updated)
 	return o, notFound(err)
 }
@@ -48,122 +53,230 @@ func (q querier) operation(ctx context.Context, id domain.OperationID) (domain.O
 	return o, nil
 }
 
-func (q querier) addOperation(ctx context.Context, id domain.InstallationID, generation int64, desired domain.DesiredState, ms int64) (domain.Operation, error) {
-	o := domain.Operation{ID: domain.OperationID(newID("op")), InstallationID: id, Generation: generation, Desired: desired,
-		Status: domain.OperationPending, CreatedAt: at(ms), UpdatedAt: at(ms)}
-	return o, q.exec(ctx, `INSERT INTO operations (`+operationColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		o.ID, o.InstallationID, o.Generation, o.Desired, o.Status, o.Attempts, ms, ms)
-}
-
-// CreateInstallation implements domain.InstallationStore.
-func (s *Store) CreateInstallation(ctx context.Context, n domain.NewInstallation) (i domain.Installation, o domain.Operation, err error) {
-	if err := n.Validate(); err != nil {
-		return i, o, err
-	}
-	request, err := json.Marshal([]string{n.Name, string(n.Desired)})
-	if err != nil {
-		return i, o, err
-	}
-	err = s.tx(ctx, func(q querier) error {
-		var before string
-		var made domain.OperationID
-		err := q.row(ctx, `SELECT request, operation_id FROM idempotency WHERE project_id = ? AND key = ?`,
-			n.ProjectID, n.IdempotencyKey).Scan(&before, &made)
-		if err == nil {
-			if before != string(request) {
-				return domain.ErrIdempotencyMismatch
-			}
-			if o, err = q.operation(ctx, made); err != nil {
-				return err
-			}
-			i, err = q.installation(ctx, o.InstallationID)
-			return err
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-
-		taken, err := q.exists(ctx, `SELECT id FROM installations WHERE project_id = ? AND name = ?`, n.ProjectID, n.Name)
-		if err != nil {
-			return err
-		}
-		if taken {
-			return fmt.Errorf("installation %q %w", n.Name, domain.ErrConflict)
-		}
-		ms := now()
-		i = domain.Installation{ID: domain.InstallationID(newID("ins")), ProjectID: n.ProjectID, Name: n.Name,
-			Desired: n.Desired, Generation: 1, CreatedAt: at(ms), UpdatedAt: at(ms)}
-		if err := q.exec(ctx, `INSERT INTO installations (id, project_id, name, desired, generation, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?)`, i.ID, i.ProjectID, i.Name, i.Desired, i.Generation, ms, ms); err != nil {
-			return err
-		}
-		if o, err = q.addOperation(ctx, i.ID, i.Generation, i.Desired, ms); err != nil {
-			return err
-		}
-		return q.exec(ctx, `INSERT INTO idempotency (project_id, key, request, operation_id, created_at) VALUES (?, ?, ?, ?, ?)`,
-			n.ProjectID, n.IdempotencyKey, string(request), o.ID, ms)
-	})
-	if err != nil {
-		return domain.Installation{}, domain.Operation{}, fmt.Errorf("create installation: %w", err)
-	}
-	return i, o, nil
-}
-
-// Installation implements domain.InstallationStore.
-func (s *Store) Installation(ctx context.Context, id domain.InstallationID) (domain.Installation, error) {
-	return s.reader().installation(ctx, id)
-}
-
-// SetDesired implements domain.InstallationStore.
-func (s *Store) SetDesired(ctx context.Context, id domain.InstallationID, expected int64, desired domain.DesiredState) (o domain.Operation, err error) {
-	if err := desired.Validate(); err != nil {
-		return o, err
-	}
-	err = s.tx(ctx, func(q querier) error {
-		i, err := q.installation(ctx, id)
-		if err != nil {
-			return err
-		}
-		if i.Generation != expected {
-			return fmt.Errorf("installation %s is at generation %d, not %d: %w", id, i.Generation, expected, domain.ErrStale)
-		}
-		ms := now()
-		if err := q.exec(ctx, `UPDATE operations SET status = ?, updated_at = ? WHERE installation_id = ? AND status = ?`,
-			domain.OperationSuperseded, ms, id, domain.OperationPending); err != nil {
-			return err
-		}
-		if err := q.exec(ctx, `UPDATE installations SET desired = ?, generation = ?, updated_at = ? WHERE id = ?`,
-			desired, expected+1, ms, id); err != nil {
-			return err
-		}
-		o, err = q.addOperation(ctx, id, expected+1, desired, ms)
-		return err
-	})
-	if err != nil {
-		return domain.Operation{}, fmt.Errorf("set desired state: %w", err)
-	}
-	return o, nil
-}
-
-// PendingOperations implements domain.OperationQueue.
-func (s *Store) PendingOperations(ctx context.Context, limit int) ([]domain.Operation, error) {
-	return all(ctx, s.reader(), scanOperation,
-		`SELECT `+operationColumns+` FROM operations WHERE status = 'pending' ORDER BY updated_at, id LIMIT ?`, limit)
-}
-
-// pending returns an operation that may still change.
-func (q querier) pending(ctx context.Context, id domain.OperationID) (domain.Operation, error) {
+// open returns an operation that may still change.
+func (q querier) open(ctx context.Context, id domain.OperationID) (domain.Operation, error) {
 	o, err := q.operation(ctx, id)
-	if err == nil && o.Status != domain.OperationPending {
+	if err == nil && !o.Status.Open() {
 		err = fmt.Errorf("operation %s is %s: %w", id, o.Status, domain.ErrStale)
 	}
 	return o, err
 }
 
+func (q querier) openOperation(ctx context.Context, id domain.InstallationID) (domain.Operation, error) {
+	return scanOperation(q.row(ctx, `SELECT `+operationColumns+` FROM operations
+		WHERE installation_id = ? AND status IN `+openStatuses, id).Scan)
+}
+
+// identify returns what a change's key counts for, and a hash of the request.
+func identify(c domain.Change) (path, fingerprint string, err error) {
+	path = "projects/" + c.ProjectID + "/installations"
+	if c.Kind != domain.OperationDeploy {
+		path += "/" + string(c.Installation) + "/" + string(c.Kind)
+	}
+	// Maps are sorted, so the same request always has the same JSON.
+	request, err := json.Marshal(struct {
+		Slug, DisplayName string
+		Expected          int64
+		Release           *domain.Release
+	}{c.Slug, c.DisplayName, c.Expected, c.Release})
+	sum := sha256.Sum256(request)
+	return path, hex.EncodeToString(sum[:]), err
+}
+
+func (q querier) replay(ctx context.Context, c domain.Change) (o domain.Operation, err error) {
+	if err := c.CheckKey(); err != nil {
+		return o, err
+	}
+	path, fingerprint, err := identify(c)
+	if err != nil {
+		return o, err
+	}
+	var before string
+	var made domain.OperationID
+	if err := notFound(q.row(ctx, `SELECT fingerprint, operation_id FROM idempotency WHERE caller = ? AND path = ? AND key = ?`,
+		c.Caller, path, c.Key).Scan(&before, &made)); err != nil {
+		return o, err
+	}
+	if before != fingerprint {
+		return o, domain.ErrIdempotencyMismatch
+	}
+	return q.operation(ctx, made)
+}
+
+// Replay implements domain.InstallationStore.
+func (s *Store) Replay(ctx context.Context, c domain.Change) (domain.Operation, error) {
+	return s.reader().replay(ctx, c)
+}
+
+// Submit implements domain.InstallationStore.
+func (s *Store) Submit(ctx context.Context, c domain.Change) (o domain.Operation, err error) {
+	err = s.tx(ctx, func(q querier) error {
+		if o, err = q.replay(ctx, c); !errors.Is(err, domain.ErrNotFound) {
+			return err
+		}
+		if err := c.CheckExpected(); err != nil {
+			return err
+		}
+		ms := now()
+		o = domain.Operation{ID: domain.OperationID(newID("spo")), ProjectID: c.ProjectID, InstallationID: c.Installation, Kind: c.Kind,
+			Desired: domain.DesiredRunning, IdempotencyKey: c.Key, Status: domain.OperationPending,
+			CreatedAt: at(ms), UpdatedAt: at(ms), CreatedBy: c.Caller}
+		if c.Kind == domain.OperationStop {
+			o.Desired = domain.DesiredStopped
+		}
+		if c.Kind == domain.OperationDeploy {
+			err = q.deploy(ctx, c, &o)
+		} else {
+			err = q.move(ctx, c, &o)
+		}
+		if err != nil {
+			return err
+		}
+		if err := q.exec(ctx, `INSERT INTO operations (`+operationColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			o.ID, o.ProjectID, o.InstallationID, o.Kind, o.Generation, o.Desired, o.Revision, o.IdempotencyKey, o.Status, o.Failure,
+			o.Attempts, ms, ms, o.CreatedBy); err != nil {
+			return err
+		}
+		path, fingerprint, err := identify(c)
+		if err != nil {
+			return err
+		}
+		return q.exec(ctx, `INSERT INTO idempotency (caller, path, key, fingerprint, operation_id, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+			c.Caller, path, c.Key, fingerprint, o.ID, ms)
+	})
+	if err != nil {
+		return domain.Operation{}, fmt.Errorf("%s: %w", c.Kind, err)
+	}
+	return o, nil
+}
+
+// deploy makes the installation and its first revision, and binds the enrollment.
+func (q querier) deploy(ctx context.Context, c domain.Change, o *domain.Operation) error {
+	if err := c.Check(); err != nil {
+		return err
+	}
+	taken, err := q.exists(ctx, `SELECT id FROM installations WHERE project_id = ? AND slug = ?`, c.ProjectID, c.Slug)
+	if err != nil {
+		return err
+	}
+	if taken {
+		return fmt.Errorf("installation %q %w", c.Slug, domain.ErrConflict)
+	}
+	e, err := q.openEnrollment(ctx, c.ProjectID, c.Slug)
+	if errors.Is(err, domain.ErrNotFound) || (err == nil && e.ID != c.EnrollmentID) {
+		return fmt.Errorf("the enrollment is gone: %w", domain.ErrPermissionDenied)
+	}
+	if err != nil {
+		return err
+	}
+	id, ms := domain.InstallationID(newID("spi")), o.CreatedAt.UnixMilli()
+	o.InstallationID, o.Generation = id, 1
+	if err := q.exec(ctx, `INSERT INTO installations (id, project_id, slug, display_name, enrollment_id, desired, generation,
+		created_at, updated_at, created_by, updated_by) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`,
+		id, c.ProjectID, c.Slug, c.DisplayName, e.ID, o.Desired, ms, ms, c.Caller, c.Caller); err != nil {
+		return err
+	}
+	if err := q.exec(ctx, `UPDATE enrollments SET installation_id = ? WHERE id = ?`, id, e.ID); err != nil {
+		return err
+	}
+	return q.addRevision(ctx, c, o)
+}
+
+// move raises the generation of an installation.
+func (q querier) move(ctx context.Context, c domain.Change, o *domain.Operation) error {
+	i, err := q.installation(ctx, c.Installation)
+	if err != nil {
+		return err
+	}
+	if i.ProjectID != c.ProjectID {
+		return domain.ErrNotFound
+	}
+	if i.Generation != c.Expected {
+		return &domain.StaleGenerationError{Current: i.Generation}
+	}
+	if err := c.Check(); err != nil {
+		return err
+	}
+	ms := o.CreatedAt.UnixMilli()
+	before, err := q.openOperation(ctx, i.ID)
+	switch {
+	case errors.Is(err, domain.ErrNotFound):
+	case err != nil:
+		return err
+	case c.Kind != domain.OperationStop:
+		return &domain.InProgressError{Operation: before.ID}
+	default:
+		// A stop doesn't wait for a rollout that may be stuck.
+		if err := q.exec(ctx, `UPDATE operations SET status = ?, failure = '', updated_at = ? WHERE id = ?`,
+			domain.OperationSuperseded, ms, before.ID); err != nil {
+			return err
+		}
+	}
+	o.Generation = i.Generation + 1
+	switch c.Kind {
+	case domain.OperationRollout:
+		if err := q.addRevision(ctx, c, o); err != nil {
+			return err
+		}
+	case domain.OperationStart:
+		if i.ActiveRevision == "" {
+			return &domain.FieldError{Field: "expected_generation", Problem: "no revision was active yet: roll one out", Kind: domain.ErrInvalid}
+		}
+		o.Revision = i.ActiveRevision
+	}
+	return q.exec(ctx, `UPDATE installations SET desired = ?, generation = ?, updated_at = ?, updated_by = ? WHERE id = ?`,
+		o.Desired, o.Generation, ms, c.Caller, i.ID)
+}
+
+func (q querier) addRevision(ctx context.Context, c domain.Change, o *domain.Operation) error {
+	document, err := json.Marshal(c.Release.WithDefaults())
+	if err != nil {
+		return err
+	}
+	o.Revision = domain.RevisionID(newID("spr"))
+	return q.exec(ctx, `INSERT INTO revisions (id, installation_id, project_id, sequence, document, created_at, created_by)
+		VALUES (?, ?, ?, (SELECT COALESCE(MAX(sequence), 0) + 1 FROM revisions WHERE installation_id = ?), ?, ?, ?)`,
+		o.Revision, o.InstallationID, c.ProjectID, o.InstallationID, string(document), o.CreatedAt.UnixMilli(), c.Caller)
+}
+
+// Installation implements domain.InstallationReader.
+func (s *Store) Installation(ctx context.Context, id domain.InstallationID) (domain.Installation, error) {
+	return s.reader().installation(ctx, id)
+}
+
+// Operation implements domain.InstallationStore.
+func (s *Store) Operation(ctx context.Context, id domain.OperationID) (domain.Operation, error) {
+	return s.reader().operation(ctx, id)
+}
+
+// OpenOperation implements domain.InstallationReader.
+func (s *Store) OpenOperation(ctx context.Context, id domain.InstallationID) (domain.Operation, error) {
+	return s.reader().openOperation(ctx, id)
+}
+
+// Revision implements domain.InstallationReader.
+func (s *Store) Revision(ctx context.Context, id domain.RevisionID) (r domain.Revision, err error) {
+	var document string
+	var created int64
+	err = s.reader().row(ctx, `SELECT id, installation_id, project_id, sequence, document, created_at, created_by FROM revisions WHERE id = ?`,
+		id).Scan(&r.ID, &r.InstallationID, &r.ProjectID, &r.Sequence, &document, &created, &r.CreatedBy)
+	if err != nil {
+		return r, fmt.Errorf("revision %s: %w", id, notFound(err))
+	}
+	r.CreatedAt = at(created)
+	return r, json.Unmarshal([]byte(document), &r.Release)
+}
+
+// OpenOperations implements domain.OperationQueue.
+func (s *Store) OpenOperations(ctx context.Context, limit int) ([]domain.Operation, error) {
+	return all(ctx, s.reader(), scanOperation,
+		`SELECT `+operationColumns+` FROM operations WHERE status IN `+openStatuses+` ORDER BY updated_at, id LIMIT ?`, limit)
+}
+
 // CompleteOperation implements domain.OperationQueue.
 func (s *Store) CompleteOperation(ctx context.Context, id domain.OperationID, reached domain.Observation) error {
 	return s.tx(ctx, func(q querier) error {
-		o, err := q.pending(ctx, id)
+		o, err := q.open(ctx, id)
 		if err != nil {
 			return err
 		}
@@ -171,20 +284,39 @@ func (s *Store) CompleteOperation(ctx context.Context, id domain.OperationID, re
 			return fmt.Errorf("operation %s asked for something else: %w", id, domain.ErrStale)
 		}
 		ms := now()
-		if err := q.exec(ctx, `UPDATE operations SET status = ?, updated_at = ? WHERE id = ?`, domain.OperationSucceeded, ms, id); err != nil {
+		if err := q.exec(ctx, `UPDATE operations SET status = ?, failure = '', updated_at = ? WHERE id = ?`,
+			domain.OperationSucceeded, ms, id); err != nil {
 			return err
 		}
-		return q.exec(ctx, `UPDATE installations SET resource_id = ?, observed_generation = ?, observed_state = ?, updated_at = ? WHERE id = ?`,
-			reached.ResourceID, reached.Generation, reached.State, ms, o.InstallationID)
+		// A stop has no revision: the one before stays, to be started again.
+		return q.exec(ctx, `UPDATE installations SET resource_id = ?, observed_generation = ?, observed_state = ?, updated_at = ?,
+			active_revision_id = CASE WHEN ? = '' THEN active_revision_id ELSE ? END WHERE id = ?`,
+			reached.ResourceID, reached.Generation, reached.State, ms, string(o.Revision), string(o.Revision), o.InstallationID)
 	})
 }
 
-// RetryOperation implements domain.OperationQueue.
-func (s *Store) RetryOperation(ctx context.Context, id domain.OperationID) error {
+// DeferOperation implements domain.OperationQueue.
+func (s *Store) DeferOperation(ctx context.Context, id domain.OperationID, why domain.FailureCode) error {
+	status, failed := domain.OperationRunning, 0
+	if why != "" {
+		status, failed = domain.OperationBlocked, 1
+	}
 	return s.tx(ctx, func(q querier) error {
-		if _, err := q.pending(ctx, id); err != nil {
+		if _, err := q.open(ctx, id); err != nil {
 			return err
 		}
-		return q.exec(ctx, `UPDATE operations SET attempts = attempts + 1, updated_at = ? WHERE id = ?`, now(), id)
+		return q.exec(ctx, `UPDATE operations SET status = ?, failure = ?, attempts = attempts + ?, updated_at = ? WHERE id = ?`,
+			status, why, failed, now(), id)
+	})
+}
+
+// FailOperation implements domain.OperationQueue.
+func (s *Store) FailOperation(ctx context.Context, id domain.OperationID, why domain.FailureCode) error {
+	return s.tx(ctx, func(q querier) error {
+		if _, err := q.open(ctx, id); err != nil {
+			return err
+		}
+		return q.exec(ctx, `UPDATE operations SET status = ?, failure = ?, attempts = attempts + 1, updated_at = ? WHERE id = ?`,
+			domain.OperationFailed, why, now(), id)
 	})
 }
