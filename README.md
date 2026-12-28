@@ -168,9 +168,9 @@ set any that begin with `STARPORT_`:
 | `STARPORT_HOST_<COMPONENT>` | the name of a component of the same revision, such as `STARPORT_HOST_MY_API` for `my-api` |
 | `STARPORT_DATABASE_HOST`, `_PORT`, `_NAME`, `_USER` | the database. Its password is a secret file |
 
-A **rollback** makes a new revision from an old one and runs no migration. It is
-refused if the database's credential has changed since or the old revision can't use
-the present schema: roll out a new release instead.
+A **rollback** goes back to a revision that was active before, and runs no migration. It
+is refused if the credential or size of the database has changed since, or the images
+of the revision aren't kept any more: roll out a new release instead.
 
 Each VM and pin is recorded before it is made, under a name that stays the same, so
 after a restart nothing is made twice or forgotten. Before each change the reconciler
