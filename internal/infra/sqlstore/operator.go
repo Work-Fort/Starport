@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/Work-Fort/Starport/internal/domain"
 )
@@ -76,7 +77,19 @@ func (q querier) enroll(ctx context.Context, e domain.Enrollment) error {
 	if err != nil {
 		return err
 	}
+	gone, err := all(ctx, q, scanText, `SELECT id FROM installations WHERE uninstalled_at <> 0`)
+	if err != nil {
+		return err
+	}
 	for _, o := range others {
+		if o.ID == e.ID {
+			e.BoundTo = o.BoundTo
+		}
+		if !slices.Contains(gone, string(o.BoundTo)) {
+			if err := e.SharedSlot(o); err != nil {
+				return err
+			}
+		}
 		if err := e.Overlap(o); err != nil {
 			return err
 		}
@@ -84,17 +97,24 @@ func (q querier) enroll(ctx context.Context, e domain.Enrollment) error {
 			return fmt.Errorf("one for this project and slug %w: %s", domain.ErrConflict, o.ID)
 		}
 		if o.ID == e.ID && o.BoundTo != "" &&
-			(o.ProjectID != e.ProjectID || o.Slug != e.Slug || o.PinPrefix != e.PinPrefix || o.NetworkCIDR != e.NetworkCIDR) {
-			return fmt.Errorf("project, slug, pin prefix and network of a bound enrollment can't change: %w", domain.ErrInvalid)
+			(o.ProjectID != e.ProjectID || o.Slug != e.Slug || o.PinPrefix != e.PinPrefix || o.NetworkCIDR != e.NetworkCIDR ||
+				o.RestoreCIDR != "" && o.RestoreCIDR != e.RestoreCIDR) {
+			return fmt.Errorf("project, slug, pin prefix and networks of a bound enrollment can't change: %w", domain.ErrInvalid)
 		}
 	}
 	document, err := json.Marshal(e)
 	if err != nil {
 		return err
 	}
-	return q.exec(ctx, `INSERT INTO enrollments (id, project_id, slug, document) VALUES (?, ?, ?, ?)
+	if err := q.exec(ctx, `INSERT INTO enrollments (id, project_id, slug, document) VALUES (?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET project_id = excluded.project_id, slug = excluded.slug, document = excluded.document`,
-		e.ID, e.ProjectID, e.Slug, string(document))
+		e.ID, e.ProjectID, e.Slug, string(document)); err != nil {
+		return err
+	}
+	if e.BoundTo == "" || slices.Contains(gone, string(e.BoundTo)) {
+		return nil
+	}
+	return q.putSlots(ctx, e)
 }
 
 // Settings implements domain.SettingsReader.

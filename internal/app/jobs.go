@@ -76,6 +76,14 @@ func (w *Worker) startJob(ctx context.Context, r domain.JobRun, fresh bool) erro
 	if i.Generation != r.Generation {
 		return refuse(fmt.Errorf("the installation has moved on: %w", domain.ErrJobFailed))
 	}
+	if r.Purpose == domain.JobMigration {
+		// The approval may come back after the rollout has failed, for want of it.
+		if err := w.store.CheckOpen(ctx, r.Migration.RolloutID); errors.Is(err, domain.ErrStale) {
+			return refuse(fmt.Errorf("the rollout has ended: %w", domain.ErrJobFailed))
+		} else if err != nil && !errors.Is(err, domain.ErrNotFound) {
+			return err
+		}
+	}
 	d, err := w.store.Database(ctx, r.InstallationID)
 	if err != nil {
 		return err
@@ -114,6 +122,7 @@ func (w *Worker) startJob(ctx context.Context, r domain.JobRun, fresh bool) erro
 	if r, err = w.store.BeginJob(ctx, r); err != nil {
 		return err
 	}
+	r.Database = &d
 	if err := w.jobs.Start(ctx, r, image, files); err != nil {
 		if errors.Is(err, domain.ErrOutcomeUnknown) {
 			return errors.Join(err, w.unknown(ctx, r))

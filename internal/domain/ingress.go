@@ -36,16 +36,16 @@ func (v Visibility) Resolve() (Visibility, error) {
 // component. It can't name a route, an endpoint, a host or an address: those
 // come from the slot.
 type IngressIntent struct {
-	Slot       string
-	Component  string
-	Port       string
-	Visibility Visibility
+	Slot       string     `json:"ingress_slot"`
+	Component  string     `json:"front_component"`
+	Port       string     `json:"front_port"`
+	Visibility Visibility `json:"visibility,omitempty"`
 	// AppNativeAuth: the app signs its users in itself, so the route must be open.
 	// Otherwise the route must ask for a sign-in.
-	AppNativeAuth        bool
-	ForwardAuthorization bool
-	PreserveHost         bool
-	RequireProtectedHop  bool
+	AppNativeAuth        bool `json:"app_native_auth,omitempty"`
+	ForwardAuthorization bool `json:"forward_authorization,omitempty"`
+	PreserveHost         bool `json:"preserve_host,omitempty"`
+	RequireProtectedHop  bool `json:"require_protected_upstream_hop,omitempty"`
 }
 
 // Resolve checks the intent and fills in its visibility.
@@ -96,35 +96,35 @@ const (
 
 // Listener is where a route takes traffic.
 type Listener struct {
-	Scope    BindScope
-	Address  string
-	Protocol Protocol
-	Port     int
+	Scope    BindScope `json:"scope"`
+	Address  string    `json:"address"`
+	Protocol Protocol  `json:"protocol"`
+	Port     int       `json:"port"`
 }
 
 // Access is who a route admits.
 type Access struct {
-	Mode           AccessMode
-	PolicyRef      string
-	RequiredRoleID string
+	Mode           AccessMode `json:"mode"`
+	PolicyRef      string     `json:"policy_ref,omitempty"`
+	RequiredRoleID string     `json:"required_role_id,omitempty"`
 }
 
 // IngressSlot is what an operator approved for one installation: the one route
 // and endpoint that it may use, and how they must be set up. Nothing in it ever
 // comes from a request.
 type IngressSlot struct {
-	InstallationID InstallationID
-	Name           string
-	ProjectID      string // that of the installation
-	EndpointSource string // who Starport is to Pylon
-	RouteID        string
-	EndpointID     string
-	Host           string
-	Listener       Listener
-	Access         Access
+	InstallationID InstallationID `json:"-"`
+	Name           string         `json:"name"`
+	ProjectID      string         `json:"-"`               // that of the installation
+	EndpointSource string         `json:"endpoint_source"` // who Starport is to Pylon
+	RouteID        string         `json:"pylon_route_id"`
+	EndpointID     string         `json:"pylon_endpoint_id"`
+	Host           string         `json:"host"`
+	Listener       Listener       `json:"listener"`
+	Access         Access         `json:"access"`
 	// ProxySources are the addresses that Pylon connects from. Nothing else may
 	// reach a published port.
-	ProxySources []string
+	ProxySources []string `json:"proxy_sources"`
 }
 
 // carrierNAT is not public, and private overlay networks use it.

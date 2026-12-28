@@ -18,7 +18,8 @@ const (
 		observed_generation, observed_state, uninstall_requested <> 0, uninstalled_at, created_at, updated_at, created_by, updated_by`
 	operationColumns = `id, project_id, installation_id, kind, generation, desired, revision_id, idempotency_key, status, failure,
 		attempts, created_at, updated_at, created_by`
-	openStatuses = `('pending', 'running', 'blocked')`
+	revisionColumns = `id, installation_id, project_id, sequence, document, created_at, created_by`
+	openStatuses    = `('pending', 'running', 'blocked')`
 )
 
 func scanInstallation(scan func(...any) error) (i domain.Installation, err error) {
@@ -80,7 +81,8 @@ func identify(c domain.Change) (path, fingerprint string, err error) {
 		Slug, DisplayName string
 		Expected          int64
 		Release           *domain.Release
-	}{c.Slug, c.DisplayName, c.Expected, c.Release})
+		Revision          domain.RevisionID `json:",omitempty"`
+	}{c.Slug, c.DisplayName, c.Expected, c.Release, c.Revision})
 	sum := sha256.Sum256(request)
 	return path, hex.EncodeToString(sum[:]), err
 }
@@ -114,9 +116,6 @@ func (s *Store) Replay(ctx context.Context, c domain.Change) (domain.Operation, 
 func (s *Store) Submit(ctx context.Context, c domain.Change) (o domain.Operation, err error) {
 	err = s.tx(ctx, func(q querier) error {
 		if o, err = q.replay(ctx, c); !errors.Is(err, domain.ErrNotFound) {
-			return err
-		}
-		if err := c.CheckExpected(); err != nil {
 			return err
 		}
 		ms := now()
@@ -185,6 +184,10 @@ func (q querier) deploy(ctx context.Context, c domain.Change, o *domain.Operatio
 	if err := q.exec(ctx, `UPDATE enrollments SET installation_id = ? WHERE id = ?`, id, e.ID); err != nil {
 		return err
 	}
+	e.BoundTo = id
+	if err := q.putSlots(ctx, e); err != nil {
+		return err
+	}
 	return q.addRevision(ctx, c, o)
 }
 
@@ -218,6 +221,11 @@ func (q querier) move(ctx context.Context, c domain.Change, o *domain.Operation)
 	if i.ProjectID != c.ProjectID {
 		return domain.ErrNotFound
 	}
+	if !i.UninstallRequested {
+		if err := c.CheckExpected(); err != nil {
+			return err
+		}
+	}
 	if err := changeable(i, c.Expected); err != nil {
 		return err
 	}
@@ -248,6 +256,9 @@ func (q querier) move(ctx context.Context, c domain.Change, o *domain.Operation)
 		if err := q.checkCredential(ctx, i.ID, *c.Release); err != nil {
 			return err
 		}
+		if err := q.checkSchema(ctx, i, *c.Release); err != nil {
+			return err
+		}
 		if err := q.addRevision(ctx, c, o); err != nil {
 			return err
 		}
@@ -255,7 +266,14 @@ func (q querier) move(ctx context.Context, c domain.Change, o *domain.Operation)
 		if i.ActiveRevision == "" {
 			return &domain.FieldError{Field: "expected_generation", Problem: "no revision was active yet: roll one out", Kind: domain.ErrInvalid}
 		}
-		o.Revision = i.ActiveRevision
+		if err := q.restart(ctx, c, i, o); err != nil {
+			return err
+		}
+	case domain.OperationRollback:
+		if err := q.back(ctx, i, c.Revision); err != nil {
+			return err
+		}
+		o.Revision = c.Revision
 	case domain.OperationUninstall:
 		if err := q.exec(ctx, `UPDATE installations SET uninstall_requested = 1 WHERE id = ?`, i.ID); err != nil {
 			return err
@@ -265,8 +283,46 @@ func (q querier) move(ctx context.Context, c domain.Change, o *domain.Operation)
 		o.Desired, o.Generation, ms, c.Caller, i.ID)
 }
 
-// checkCredential refuses a release with another version of the database's password
-// than the role has.
+// restart has the active revision start again. If the password was changed since, by a
+// rotation that a stop cut short, that is a new revision with the present one.
+func (q querier) restart(ctx context.Context, c domain.Change, i domain.Installation, o *domain.Operation) error {
+	o.Revision = i.ActiveRevision
+	r, err := q.revision(ctx, i.ActiveRevision)
+	if err != nil {
+		return err
+	}
+	if fits, err := q.fits(ctx, i.ID, r.Release); err != nil || fits {
+		return err
+	}
+	d, err := q.database(ctx, `installation_id = ?`, i.ID)
+	if err != nil {
+		return err
+	}
+	next := r.Release.WithSecret(d.Spec.Credential)
+	if fits, err := q.fits(ctx, i.ID, next); err != nil {
+		return err
+	} else if !fits {
+		return fmt.Errorf("the active revision doesn't fit the database: %w", domain.ErrRollbackBlocked)
+	}
+	c.Release = &next
+	return q.addRevision(ctx, c, o)
+}
+
+// checkSchema wants a declaration if the release has another schema version than
+// the active one.
+func (q querier) checkSchema(ctx context.Context, i domain.Installation, next domain.Release) error {
+	if i.ActiveRevision == "" || next.Compatibility != "" {
+		return nil
+	}
+	r, err := q.revision(ctx, i.ActiveRevision)
+	if err == nil && r.Release.SchemaVersion != next.SchemaVersion {
+		err = next.Compatibility.CheckAutomatic()
+	}
+	return err
+}
+
+// checkCredential refuses a release for another database than there is, or with
+// another version of its password than the role has.
 func (q querier) checkCredential(ctx context.Context, id domain.InstallationID, r domain.Release) error {
 	d, err := q.database(ctx, `installation_id = ?`, id)
 	if errors.Is(err, domain.ErrNotFound) {
@@ -275,12 +331,12 @@ func (q querier) checkCredential(ctx context.Context, id domain.InstallationID, 
 	if err != nil {
 		return err
 	}
-	for i, c := range r.Components {
-		if err := d.CheckSecretFiles(c.SecretFiles, fmt.Sprintf("release.components[%d]", i)); err != nil {
+	if r.Database != nil {
+		if err := d.CheckRelease(*r.Database); err != nil {
 			return err
 		}
 	}
-	return nil
+	return r.EachSecretFile(d.CheckSecretFiles)
 }
 
 func (q querier) addRevision(ctx context.Context, c domain.Change, o *domain.Operation) error {
@@ -316,6 +372,9 @@ func (s *Store) FinishUninstall(ctx context.Context, id domain.InstallationID) e
 		if !done {
 			return fmt.Errorf("installation %s can't be finished: %w", id, domain.ErrStale)
 		}
+		if err := q.dropSlots(ctx, id, nil); err != nil {
+			return err
+		}
 		ms := now()
 		return q.exec(ctx, `UPDATE installations SET uninstalled_at = ?, updated_at = ?, released_slug = slug, slug = slug || ' ' || id WHERE id = ?`, ms, ms, id)
 	})
@@ -328,7 +387,7 @@ func (s *Store) Installation(ctx context.Context, id domain.InstallationID) (dom
 
 // Operation implements domain.InstallationStore.
 func (s *Store) Operation(ctx context.Context, id domain.OperationID) (domain.Operation, error) {
-	return s.reader().operation(ctx, id)
+	return s.reader().shown(ctx, id)
 }
 
 // OpenOperation implements domain.InstallationReader.
@@ -342,15 +401,10 @@ func (s *Store) Revision(ctx context.Context, id domain.RevisionID) (domain.Revi
 }
 
 func (q querier) revision(ctx context.Context, id domain.RevisionID) (r domain.Revision, err error) {
-	var document string
-	var created int64
-	err = q.row(ctx, `SELECT id, installation_id, project_id, sequence, document, created_at, created_by FROM revisions WHERE id = ?`,
-		id).Scan(&r.ID, &r.InstallationID, &r.ProjectID, &r.Sequence, &document, &created, &r.CreatedBy)
-	if err != nil {
-		return r, fmt.Errorf("revision %s: %w", id, notFound(err))
+	if r, err = scanRevision(q.row(ctx, `SELECT `+revisionColumns+` FROM revisions WHERE id = ?`, id).Scan); err != nil {
+		err = fmt.Errorf("revision %s: %w", id, err)
 	}
-	r.CreatedAt = at(created)
-	return r, json.Unmarshal([]byte(document), &r.Release)
+	return r, err
 }
 
 // OpenOperations implements domain.OperationQueue.

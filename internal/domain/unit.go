@@ -47,6 +47,12 @@ type Workload struct {
 	NetworkID      string
 	Image          string // "<host>/<repository>@sha256:<hex>"
 	Component      Component
+	// Peers are the names, and so the hosts on the network, of all units of the
+	// same generation by component. A unit is told no others, so a front never
+	// finds the backend of another revision.
+	Peers map[string]string
+	// Database is that of the installation, if it has one.
+	Database *Database
 }
 
 // Resource is what the runtime says about a unit.
@@ -59,6 +65,8 @@ type Resource struct {
 	Health         UnitHealth
 	SecretsMissing bool
 	Restarts       int
+	Node           string             // where it runs
+	Endpoints      map[string]Address // of its published ports, by name; HTTP or HTTPS
 }
 
 // Network is a private network of the runtime.

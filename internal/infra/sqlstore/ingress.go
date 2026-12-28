@@ -67,6 +67,15 @@ func (q querier) current(ctx context.Context, id domain.InstallationID, generati
 
 // ApproveIngressSlot implements domain.SlotApprover.
 func (s *Store) ApproveIngressSlot(ctx context.Context, slot domain.IngressSlot) error {
+	return s.tx(ctx, func(q querier) error { return q.approveSlot(ctx, slot) })
+}
+
+func (q querier) approveSlot(ctx context.Context, slot domain.IngressSlot) (err error) {
+	defer func() {
+		if err != nil {
+			err = fmt.Errorf("approve ingress slot %q: %w", slot.Name, err)
+		}
+	}()
 	if err := slot.Validate(); err != nil {
 		return err
 	}
@@ -74,49 +83,43 @@ func (s *Store) ApproveIngressSlot(ctx context.Context, slot domain.IngressSlot)
 	if err != nil {
 		return err
 	}
-	err = s.tx(ctx, func(q querier) error {
-		i, err := q.installation(ctx, slot.InstallationID)
-		if err != nil {
-			return err
-		}
-		if i.ProjectID != slot.ProjectID {
-			return fmt.Errorf("the project of another installation is %w", domain.ErrInvalid)
-		}
-		taken, err := q.exists(ctx, `SELECT name FROM ingress_slots WHERE (route_id = ? OR endpoint_id = ?) AND NOT (installation_id = ? AND name = ?)`,
-			slot.RouteID, slot.EndpointID, slot.InstallationID, slot.Name)
-		if err != nil {
-			return err
-		}
-		if taken {
-			return fmt.Errorf("a slot with this route or endpoint %w", domain.ErrConflict)
-		}
-		before, err := q.slot(ctx, slot.InstallationID, slot.Name)
-		if err != nil && !errors.Is(err, domain.ErrNotFound) {
-			return err
-		}
-		if err == nil && (before.RouteID != slot.RouteID || before.EndpointID != slot.EndpointID || before.EndpointSource != slot.EndpointSource) {
-			used, err := q.exists(ctx, `SELECT slot FROM ingress_targets`+ofSlot, slot.InstallationID, slot.Name)
-			if err != nil {
-				return err
-			}
-			if used {
-				return fmt.Errorf("a slot in use, with another route or endpoint, %w", domain.ErrConflict)
-			}
-		}
-		return q.exec(ctx, `INSERT INTO ingress_slots (`+slotColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT (installation_id, name) DO UPDATE SET project_id = excluded.project_id, endpoint_source = excluded.endpoint_source,
-			route_id = excluded.route_id, endpoint_id = excluded.endpoint_id, host = excluded.host, listener_scope = excluded.listener_scope,
-			listener_address = excluded.listener_address, listener_protocol = excluded.listener_protocol, listener_port = excluded.listener_port,
-			access_mode = excluded.access_mode, policy_ref = excluded.policy_ref, required_role_id = excluded.required_role_id,
-			proxy_sources = excluded.proxy_sources, updated_at = excluded.updated_at`,
-			slot.InstallationID, slot.Name, slot.ProjectID, slot.EndpointSource, slot.RouteID, slot.EndpointID, slot.Host,
-			slot.Listener.Scope, slot.Listener.Address, slot.Listener.Protocol, slot.Listener.Port,
-			slot.Access.Mode, slot.Access.PolicyRef, slot.Access.RequiredRoleID, string(sources), now())
-	})
+	i, err := q.installation(ctx, slot.InstallationID)
 	if err != nil {
-		return fmt.Errorf("approve ingress slot %q: %w", slot.Name, err)
+		return err
 	}
-	return nil
+	if i.ProjectID != slot.ProjectID {
+		return fmt.Errorf("the project of another installation is %w", domain.ErrInvalid)
+	}
+	taken, err := q.exists(ctx, `SELECT name FROM ingress_slots WHERE (route_id = ? OR endpoint_id = ?) AND NOT (installation_id = ? AND name = ?)`,
+		slot.RouteID, slot.EndpointID, slot.InstallationID, slot.Name)
+	if err != nil {
+		return err
+	}
+	if taken {
+		return fmt.Errorf("a slot with this route or endpoint %w", domain.ErrConflict)
+	}
+	before, err := q.slot(ctx, slot.InstallationID, slot.Name)
+	if err != nil && !errors.Is(err, domain.ErrNotFound) {
+		return err
+	}
+	if err == nil && (before.RouteID != slot.RouteID || before.EndpointID != slot.EndpointID || before.EndpointSource != slot.EndpointSource) {
+		used, err := q.exists(ctx, `SELECT slot FROM ingress_targets`+ofSlot, slot.InstallationID, slot.Name)
+		if err != nil {
+			return err
+		}
+		if used {
+			return fmt.Errorf("a slot in use, with another route or endpoint, %w", domain.ErrConflict)
+		}
+	}
+	return q.exec(ctx, `INSERT INTO ingress_slots (`+slotColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (installation_id, name) DO UPDATE SET project_id = excluded.project_id, endpoint_source = excluded.endpoint_source,
+		route_id = excluded.route_id, endpoint_id = excluded.endpoint_id, host = excluded.host, listener_scope = excluded.listener_scope,
+		listener_address = excluded.listener_address, listener_protocol = excluded.listener_protocol, listener_port = excluded.listener_port,
+		access_mode = excluded.access_mode, policy_ref = excluded.policy_ref, required_role_id = excluded.required_role_id,
+		proxy_sources = excluded.proxy_sources, updated_at = excluded.updated_at`,
+		slot.InstallationID, slot.Name, slot.ProjectID, slot.EndpointSource, slot.RouteID, slot.EndpointID, slot.Host,
+		slot.Listener.Scope, slot.Listener.Address, slot.Listener.Protocol, slot.Listener.Port,
+		slot.Access.Mode, slot.Access.PolicyRef, slot.Access.RequiredRoleID, string(sources), now())
 }
 
 // IngressSlot implements domain.IngressStore.
@@ -132,14 +135,20 @@ func (s *Store) IngressSlot(ctx context.Context, id domain.InstallationID, name 
 }
 
 // IngressBinding implements domain.IngressStore.
-func (s *Store) IngressBinding(ctx context.Context, id domain.InstallationID, slot string) (b domain.IngressBinding, err error) {
-	var intent, verified string
-	var checked int64
-	err = s.reader().row(ctx, `SELECT `+bindingColumns+` FROM ingress_bindings`+ofSlot, id, slot).Scan(
-		&b.InstallationID, &slot, &b.Generation, &intent, &b.State, &b.RouteID, &b.EndpointID, &b.Host, &b.RevisionID, &verified,
-		&b.RouteRevision, &b.EndpointRevision, &checked)
+func (s *Store) IngressBinding(ctx context.Context, id domain.InstallationID, slot string) (domain.IngressBinding, error) {
+	b, err := scanBinding(s.reader().row(ctx, `SELECT `+bindingColumns+` FROM ingress_bindings`+ofSlot, id, slot).Scan)
 	if err != nil {
-		return b, fmt.Errorf("binding of ingress slot %q: %w", slot, notFound(err))
+		err = fmt.Errorf("binding of ingress slot %q: %w", slot, err)
+	}
+	return b, err
+}
+
+func scanBinding(scan func(...any) error) (b domain.IngressBinding, err error) {
+	var slot, intent, verified string
+	var checked int64
+	if err := scan(&b.InstallationID, &slot, &b.Generation, &intent, &b.State, &b.RouteID, &b.EndpointID, &b.Host, &b.RevisionID, &verified,
+		&b.RouteRevision, &b.EndpointRevision, &checked); err != nil {
+		return b, notFound(err)
 	}
 	if checked != 0 {
 		b.VerifiedAt = at(checked)

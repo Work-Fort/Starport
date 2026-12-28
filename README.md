@@ -6,9 +6,8 @@ It runs apps from container images: Nexus runs the components, on a private netw
 of their own, and Factory keeps the images. The API is `workfort.starport.v1` of
 [Proto](https://github.com/Work-Fort/Proto).
 
-Not there yet, and refused in requests: databases, one-shot jobs, ingress,
-rollbacks, uninstalling, and the lists. A new revision replaces the old one, but
-no route is switched.
+An installation has components, and may have one private PostgreSQL database, a
+migration before each switch of revisions, and routes in Pylon.
 
 ## Run
 
@@ -51,14 +50,27 @@ starport operator apply < operator.json
 {
   "settings": {
     "factory_url": "https://factory.example", "registry_host": "factory.example",
-    "nexus_url": "https://nexus.example", "nexus_credential": "nexus"
+    "nexus_url": "https://nexus.example", "nexus_credential": "nexus",
+    "pylon_url": "https://pylon.example", "nodes": {"node_1": "https://nexus.example"},
+    "peer_credential": "peer", "peer_ca": "peer-ca"
   },
   "grants": [{"principal": "user:<sub>", "project_id": "prj_1", "permission": "starport:write"}],
   "secret_grants": [{"principal": "user:<sub>", "ref_id": "sec_tls"}],
   "enrollments": [{
     "id": "enr_wiki", "project_id": "prj_1", "slug": "wiki", "network_cidr": "10.90.1.0/24",
     "pin_prefix": "wiki.", "pin_credential": "wiki-pins", "pull_credential": "pull",
-    "secrets": ["sec_tls"]
+    "secrets": ["sec_tls", "sec_db"], "restore_cidr": "10.90.2.0/24",
+    "ingress_slots": [{
+      "name": "main", "endpoint_source": "starport", "pylon_route_id": "rt_1", "pylon_endpoint_id": "ep_1",
+      "host": "wiki.example", "access": {"mode": "open", "policy_ref": "pol_wiki"},
+      "listener": {"scope": "private", "address": "10.0.0.5", "protocol": "https", "port": 443},
+      "proxy_sources": ["10.0.0.5"]
+    }],
+    "jobs": [{
+      "purpose": "pre_switch_migration", "network": "10.90.1.0/24",
+      "image": {"repository": "repo_migrate", "digest": "sha256:<digest>"},
+      "secrets": [{"ref_id": "sec_db", "version": "v1"}]
+    }]
   }]
 }
 ```
@@ -74,6 +86,25 @@ and pin credentials of enrollments can't overlap. In Factory, grant
 - the principal of `pin_credential` only `registry:pin` with the `pin_prefix`, on each
   repository of the installation. This needs Factory v0.4.0. Never use
   `registry:admin`: Starport can't tell, and doesn't need it.
+
+Only an app with a database, an ingress or jobs needs the rest:
+
+| | |
+|---|---|
+| `restore_cidr` | a second private network, where a restored database is checked |
+| `ingress_slots` | the routes and endpoints it may use. `access.mode` is `open` or `authenticated`, `proxy_sources` are the addresses that Pylon connects from |
+| `jobs` | images that may run once, with the exact secret versions. `purpose` is `pre_switch_migration`, `ad_hoc_bootstrap` or `ad_hoc_maintenance`, and `network` is the `network_cidr` |
+| `pylon_url`, `nodes` | where Pylon is, and Nexus on each node by the node's ID |
+| `peer_credential`, `peer_ca` | the client certificate with its key that Starport shows Pylon and the nodes, and the certificate authority of theirs |
+
+In Pylon, make the route and an endpoint without an address. The endpoint's `source`
+is the slot's `endpoint_source`, and its `source_ref` is the ID of the installation.
+That is only known once the installation is there: create it without the ingress, set
+`source_ref`, and roll out the release with the ingress.
+
+The grants are `starport:read`, `starport:write` and `starport:admin`, of which each
+includes the one before, and on their own `starport:run_job` for ad hoc jobs and
+`starport:publish_external` to ask for a public ingress, which isn't supported yet.
 
 Nexus pulls the images itself, with its own access to the registry. Its policy must
 let Starport's principal run them (`image_scope`).
@@ -115,12 +146,31 @@ backup or ad hoc job is under way, nothing else is.
 records an operation in the same transaction. Every 5 seconds the reconciler goes on
 with what is open:
 
-1. Pin the images that run now as rollback, and then the new ones as deployed. If
+1. Check that everything is still approved, and that the routes are as approved.
+2. Pin the images that run now as rollback, and then the new ones as deployed. If
    Factory refuses, nothing starts.
-2. Make the private network and one VM per component, which is only for this
-   generation. Only the publishable ports of front components get a port on the host.
-3. Start the VMs with their secrets and wait until they are ready.
-4. Record the revision as active, and remove the VMs of the one before.
+3. Make the private network, the database, and one VM per component, which is only for
+   this generation. Only the publishable ports of front components get a port on the host.
+4. Wait for the database, and run the migration once.
+5. Start the VMs with their secrets and wait until they are ready.
+6. Point the endpoints at the new revision, and read route and endpoint again.
+7. Record the revision as active, and stop and remove the VMs of the one before.
+
+A stop and an uninstall withdraw the endpoints before anything stops. If Pylon gives no
+answer they wait. If an operator has disabled the endpoint, Starport leaves it as it
+is and goes on; it withdraws the old address once the endpoint is enabled again.
+
+Components find each other, and jobs the database, by these variables. A release can't
+set any that begin with `STARPORT_`:
+
+| Variable | |
+|---|---|
+| `STARPORT_HOST_<COMPONENT>` | the name of a component of the same revision, such as `STARPORT_HOST_MY_API` for `my-api` |
+| `STARPORT_DATABASE_HOST`, `_PORT`, `_NAME`, `_USER` | the database. Its password is a secret file |
+
+A **rollback** goes back to a revision that was active before, and runs no migration. It
+is refused if the credential or size of the database has changed since, or the images
+of the revision aren't kept any more: roll out a new release instead.
 
 Each VM and pin is recorded before it is made, under a name that stays the same, so
 after a restart nothing is made twice or forgotten. Before each change the reconciler
@@ -149,9 +199,6 @@ and the addresses that Pylon connects from. A release only names the slot.
 - If Pylon gives no answer the binding is `unavailable`: try again. That and
   `mismatch` don't prove that nothing is served.
 
-The daemon doesn't run it yet: a rollout that asks for an ingress is refused, and
-there is no command or API to approve a slot.
-
 **Databases:** an installation has at most one private PostgreSQL database, on a
 drive of its own. `app.Worker` runs it on Nexus and `app.Tasks` takes requests:
 
@@ -166,6 +213,8 @@ drive of its own. `app.Worker` runs it on Nexus and `app.Tasks` takes requests:
   image pin. `retain` is the default and the only retention policy.
 - **Backups** are drive snapshots, as after a power cut: PostgreSQL recovers from
   its log. They don't raise the generation, and stay on the storage of the drive.
+  `backup_policy` makes them on a schedule; only those are removed again, when there
+  are more than `keep_count`.
 - **A restore** names a backup and makes a fresh drive. It is started on a network of
   its own, gets the present password and is read in full. Only then does the
   database move to it. The drive before is kept.
@@ -188,13 +237,12 @@ pin, no database or job starts.
 slug is free. The enrollment isn't: another installation with that slug needs one of
 its own, with another prefix and network.
 
-The daemon runs the worker, but nothing gives it work yet: the API refuses a release
-with a database or migration, has no routes for uninstalls, databases and jobs, and
-there is no command to approve a job.
-
 Nexus's policy must let Starport's principal use `allow_root` and the tag `do-not-reap`
 for the database VM. Its image must run PostgreSQL as user 999, as the official
 Debian one does.
+
+**Not there yet:** readiness checks over HTTPS (use an HTTP port for them), public
+ingress, and ad hoc jobs without a database.
 
 ## Develop
 

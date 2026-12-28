@@ -48,8 +48,12 @@ func (s *Service) authorize(ctx context.Context, who domain.Principal, project s
 // MayChange checks whether who may change the installation, or make one in the
 // project if id is empty. Callers use it before they read a request; Submit checks
 // it again.
-func (s *Service) MayChange(ctx context.Context, who domain.Principal, project string, id domain.InstallationID) error {
-	if err := s.authorize(ctx, who, project, id, domain.PermissionWrite); err != nil || id == "" {
+func (s *Service) MayChange(ctx context.Context, who domain.Principal, project string, id domain.InstallationID, kind domain.OperationKind) error {
+	want := domain.PermissionWrite
+	if kind == domain.OperationUninstall {
+		want = domain.PermissionAdmin
+	}
+	if err := s.authorize(ctx, who, project, id, want); err != nil || id == "" {
 		return err
 	}
 	_, err := s.installation(ctx, project, id)
@@ -59,12 +63,25 @@ func (s *Service) MayChange(ctx context.Context, who domain.Principal, project s
 // Submit accepts a change, or returns the operation that the same request made
 // before.
 func (s *Service) Submit(ctx context.Context, c domain.Change) (domain.Operation, error) {
-	if err := s.MayChange(ctx, c.Caller, c.ProjectID, c.Installation); err != nil {
+	if err := s.MayChange(ctx, c.Caller, c.ProjectID, c.Installation, c.Kind); err != nil {
 		return domain.Operation{}, err
 	}
-	if c.Kind == domain.OperationUninstall {
-		if err := s.authorize(ctx, c.Caller, c.ProjectID, c.Installation, domain.PermissionAdmin); err != nil {
-			return domain.Operation{}, err
+	if c.Kind == domain.OperationRollback {
+		// What it goes back to must still be allowed. The store refuses a revision that
+		// isn't there or is of another installation.
+		r, err := s.store.Revision(ctx, c.Revision)
+		if err != nil && !errors.Is(err, domain.ErrNotFound) {
+			return domain.Operation{}, unavailable(err)
+		}
+		if err == nil && r.InstallationID == c.Installation {
+			e, err := s.enrollment(ctx, c)
+			if err != nil {
+				return domain.Operation{}, err
+			}
+			r.Release.Migration = nil // a rollback doesn't run it
+			if err := s.approve(ctx, c, e, r.Release); err != nil {
+				return domain.Operation{}, err
+			}
 		}
 	}
 	if c.Kind == domain.OperationDeploy || c.Kind == domain.OperationRollout {
@@ -74,7 +91,7 @@ func (s *Service) Submit(ctx context.Context, c domain.Change) (domain.Operation
 		}
 		c.EnrollmentID = e.ID
 		if e.ID != "" && c.Release != nil {
-			if err := s.approve(ctx, c.Caller, e, *c.Release); err != nil {
+			if err := s.approve(ctx, c, e, *c.Release); err != nil {
 				return domain.Operation{}, err
 			}
 		}
@@ -113,26 +130,53 @@ func (s *Service) enrollment(ctx context.Context, c domain.Change) (domain.Enrol
 	return e, unavailable(err)
 }
 
-// approve checks that both the installation and the caller have been granted every
-// secret.
-func (s *Service) approve(ctx context.Context, who domain.Principal, e domain.Enrollment, r domain.Release) error {
-	for i, c := range r.Components {
-		for j, f := range c.SecretFiles {
-			if f.Ref == "" {
-				continue // refused as invalid later
-			}
-			ok := slices.Contains(e.Secrets, f.Ref)
-			if ok {
-				var err error
-				if ok, err = s.authority.MayUseSecret(ctx, who, f.Ref); err != nil {
-					return unavailable(err)
-				}
-			}
-			if !ok {
-				return &domain.FieldError{Field: fmt.Sprintf("release.components[%d].secret_files[%d].ref_id", i, j),
-					Problem: "the secret isn't granted to both the caller and the installation", Kind: domain.ErrPermissionDenied}
+// approve checks that an operator allows the installation what the release needs, and
+// that both it and the caller have been granted every secret.
+func (s *Service) approve(ctx context.Context, c domain.Change, e domain.Enrollment, r domain.Release) error {
+	granted := func(ref, field string) error {
+		ok := slices.Contains(e.Secrets, ref)
+		if ok {
+			var err error
+			if ok, err = s.authority.MayUseSecret(ctx, c.Caller, ref); err != nil {
+				return unavailable(err)
 			}
 		}
+		if !ok && ref != "" { // an empty one is refused as invalid later
+			return &domain.FieldError{Field: field, Problem: "the secret isn't granted to both the caller and the installation", Kind: domain.ErrPermissionDenied}
+		}
+		return nil
+	}
+	if err := r.EachSecretFile(func(files []domain.SecretFile, field string) error {
+		for i, f := range files {
+			if err := granted(f.Ref, fmt.Sprintf("%s.secret_files[%d].ref_id", field, i)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	if r.Database != nil {
+		if err := granted(r.Database.Credential.Ref, "release.database.credential_ref_id"); err != nil {
+			return err
+		}
+		if e.RestoreCIDR == "" {
+			return &domain.FieldError{Field: "release.database", Problem: "the installation has no network to check restores on", Kind: domain.ErrPermissionDenied}
+		}
+	}
+	for i, in := range r.Ingress {
+		field := fmt.Sprintf("release.ingress[%d]", i)
+		if _, ok := e.Slot(in.Slot); !ok && in.Slot != "" {
+			return &domain.FieldError{Field: field + ".ingress_slot", Problem: "it isn't approved for the installation", Kind: domain.ErrPermissionDenied}
+		}
+		if in.Visibility == domain.VisibilityExternalPublic {
+			if err := s.authorize(ctx, c.Caller, c.ProjectID, c.Installation, domain.PermissionPublishExternal); err != nil {
+				return err
+			}
+		}
+	}
+	if m := r.Migration; m != nil && m.Image.Check("") == nil && r.Compatibility.CheckAutomatic() == nil { // otherwise it is refused as invalid later
+		return domain.ApproveJob(e.Jobs, domain.JobMigration, e.NetworkCIDR, *m, "release.pre_switch_job")
 	}
 	return nil
 }
@@ -182,27 +226,101 @@ type Status struct {
 	Installation domain.Installation
 	Enrollment   domain.Enrollment
 	Open         *domain.Operation // nil if none is
+	Task         *domain.Task      // nil if none is under way
 	Units        []domain.Unit
 	Pins         []domain.Pin
+	Database     *domain.Database // nil if there never was one
+	Bindings     []domain.IngressBinding
 }
 
 // Status returns the status of an installation that who may read.
-func (s *Service) Status(ctx context.Context, who domain.Principal, project string, id domain.InstallationID) (out Status, err error) {
-	if out.Installation, err = s.Installation(ctx, who, project, id); err != nil {
-		return out, err
+func (s *Service) Status(ctx context.Context, who domain.Principal, project string, id domain.InstallationID) (Status, error) {
+	i, err := s.Installation(ctx, who, project, id)
+	if err != nil {
+		return Status{}, err
 	}
+	return s.status(ctx, i)
+}
+
+func (s *Service) status(ctx context.Context, i domain.Installation) (out Status, err error) {
+	id := i.ID
+	out.Installation = i
 	switch op, err := s.store.OpenOperation(ctx, id); {
 	case err == nil:
 		out.Open = &op
 	case !errors.Is(err, domain.ErrNotFound):
 		return out, err
 	}
-	if out.Enrollment, err = s.enrollments.Enrollment(ctx, out.Installation.EnrollmentID); err != nil {
+	switch t, err := s.store.OpenTask(ctx, id); {
+	case err == nil:
+		out.Task = &t
+	case !errors.Is(err, domain.ErrNotFound):
+		return out, err
+	}
+	switch d, err := s.store.Database(ctx, id); {
+	case err == nil:
+		out.Database = &d
+	case !errors.Is(err, domain.ErrNotFound):
+		return out, err
+	}
+	if out.Enrollment, err = s.enrollments.Enrollment(ctx, i.EnrollmentID); err != nil {
 		return out, unavailable(err)
 	}
 	if out.Units, err = s.store.Units(ctx, id); err != nil {
 		return out, err
 	}
+	if out.Bindings, err = s.store.Bindings(ctx, id); err != nil {
+		return out, err
+	}
 	out.Pins, err = s.store.Pins(ctx, id)
 	return out, err
+}
+
+// Installations returns a page of those in the project that who may read.
+func (s *Service) Installations(ctx context.Context, who domain.Principal, project string, uninstalled bool, after domain.Cursor, limit int) ([]Status, error) {
+	grants, err := s.authority.Grants(ctx, who, project)
+	if err != nil {
+		return nil, unavailable(err)
+	}
+	ids := []domain.InstallationID{}
+	for id, have := range grants {
+		if slices.ContainsFunc(have, func(p domain.Permission) bool { return p.Includes(domain.PermissionRead) }) {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return nil, domain.ErrNotFound
+	}
+	if slices.Contains(ids, "") {
+		ids = nil // all
+	}
+	found, err := s.store.Installations(ctx, project, ids, uninstalled, after, limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Status, len(found))
+	for n, i := range found {
+		if out[n], err = s.status(ctx, i); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// Lists returns the lists of an installation that who may read.
+func (s *Service) Lists(ctx context.Context, who domain.Principal, project string, id domain.InstallationID) (domain.Lists, error) {
+	_, err := s.Installation(ctx, who, project, id)
+	return s.store, err
+}
+
+// JobRun returns a job run of an installation that who may read.
+func (s *Service) JobRun(ctx context.Context, who domain.Principal, project string, id domain.InstallationID, run domain.JobRunID) (domain.JobRun, error) {
+	if _, err := s.Installation(ctx, who, project, id); err != nil {
+		return domain.JobRun{}, err
+	}
+	r, err := s.store.JobRun(ctx, run)
+	if err == nil && r.InstallationID != id {
+		return domain.JobRun{}, domain.ErrNotFound
+	}
+	return r, err
 }

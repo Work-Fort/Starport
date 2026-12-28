@@ -148,13 +148,29 @@ func (s *Store) EndJob(ctx context.Context, id domain.JobRunID, state domain.Job
 
 // JobApprovals implements domain.Approvals.
 func (s *Store) JobApprovals(ctx context.Context, id domain.InstallationID) ([]domain.JobApproval, error) {
-	return all(ctx, s.reader(), func(scan func(...any) error) (a domain.JobApproval, err error) {
+	q := s.reader()
+	e, err := q.enrollmentOf(ctx, id)
+	if err != nil && !errors.Is(err, domain.ErrNotFound) {
+		return nil, err
+	}
+	network := e.NetworkCIDR // until there is a network with an ID
+	if d, err := q.database(ctx, `installation_id = ?`, id); err == nil {
+		network = d.Network
+	} else if !errors.Is(err, domain.ErrNotFound) {
+		return nil, err
+	}
+	stored, err := all(ctx, q, func(scan func(...any) error) (a domain.JobApproval, err error) {
 		text, err := scanText(scan)
 		if err != nil {
 			return a, err
 		}
 		return a, json.Unmarshal([]byte(text), &a)
 	}, `SELECT approval FROM job_approvals WHERE installation_id = ? ORDER BY created_at, approval`, id)
+	for _, a := range e.Jobs {
+		a.Network = network
+		stored = append(stored, a)
+	}
+	return stored, err
 }
 
 // ApproveJob records an operator's approval. No request to the API leads here.

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/Work-Fort/Starport/internal/domain"
@@ -30,6 +31,29 @@ type Worker struct {
 	secrets   domain.SecretResolver
 	registry  domain.Registry
 	now       func() time.Time
+	// guard looks after the ingress of an installation while a task keeps the
+	// reconciler from it.
+	guard func(ctx context.Context, id domain.InstallationID) error
+	// troubles has why the database of an installation isn't ready.
+	troubles sync.Map
+}
+
+// trouble is the last error of one instance of a database.
+type trouble struct {
+	epoch int64
+	err   error
+}
+
+// ready fails with ErrNotReady until the instance of d answers, or with what keeps it
+// from that. Pass does the work.
+func (w *Worker) ready(d domain.Database) error {
+	if d.Writer == d.Epoch && d.Ready == d.Epoch {
+		return nil
+	}
+	if t, ok := w.troubles.Load(d.InstallationID); ok && t.(trouble).epoch == d.Epoch {
+		return fmt.Errorf("database: %w", t.(trouble).err)
+	}
+	return domain.ErrNotReady
 }
 
 // Runtimes is what a Worker acts on.
@@ -72,8 +96,15 @@ func (w *Worker) Pass(ctx context.Context) error {
 	databases, err := w.store.Databases(ctx)
 	errs = append(errs, err)
 	for _, d := range databases {
-		if err := w.converge(ctx, d.InstallationID); err != nil && !errors.Is(err, domain.ErrStale) {
+		err := w.converge(ctx, d.InstallationID)
+		w.troubles.Delete(d.InstallationID)
+		if err != nil && !errors.Is(err, domain.ErrStale) {
 			errs = append(errs, fmt.Errorf("database %s: %w", d.ID, err))
+			if ctx.Err() == nil {
+				w.troubles.Store(d.InstallationID, trouble{d.Epoch, err})
+			}
+		} else if err := w.schedule(ctx, d); err != nil {
+			errs = append(errs, fmt.Errorf("scheduled backup of %s: %w", d.ID, err))
 		}
 	}
 	jobs, err := w.store.OpenJobs(ctx)
@@ -89,6 +120,9 @@ func (w *Worker) Pass(ctx context.Context) error {
 	tasks, err := w.store.OpenTasks(ctx, batch)
 	errs = append(errs, err)
 	for _, t := range tasks {
+		if w.guard != nil && (t.Kind == domain.OperationRestore || t.Kind == domain.OperationRotate) {
+			errs = append(errs, w.guard(ctx, t.InstallationID))
+		}
 		if err := w.advanceTask(ctx, t); err != nil && !errors.Is(err, domain.ErrStale) {
 			errs = append(errs, fmt.Errorf("task %s: %w", t.ID, err))
 		}
@@ -168,6 +202,12 @@ func (w *Worker) converge(ctx context.Context, id domain.InstallationID) error {
 		if d.Writer == 0 && d.State == state {
 			return nil
 		}
+		// A migration whose rollout was cut short may end: it has a time limit.
+		if jobs, err := w.store.OpenJobs(ctx); err != nil || slices.ContainsFunc(jobs, func(r domain.JobRun) bool {
+			return r.InstallationID == id && r.State == domain.JobRunning
+		}) {
+			return err
+		}
 		return w.release(ctx, d, state)
 	}
 	if d.Writer != 0 && d.Writer != d.Epoch {
@@ -179,6 +219,44 @@ func (w *Worker) converge(ctx context.Context, id domain.InstallationID) error {
 		}
 	}
 	return w.start(ctx, d)
+}
+
+// schedule asks for a backup when the policy of d wants one, and removes those that
+// are too many.
+func (w *Worker) schedule(ctx context.Context, d domain.Database) error {
+	last := d.CreatedAt
+	if d.LastBackupAt.After(last) {
+		last = d.LastBackupAt
+	}
+	if d.State != domain.DatabaseRunning || !d.Spec.Backup.Due(last, w.now()) {
+		return nil
+	}
+	i, err := w.store.Installation(ctx, d.InstallationID)
+	if err != nil {
+		return err
+	}
+	surplus, err := w.store.Surplus(ctx, i.ID, int(d.Spec.Backup.KeepCount))
+	if errors.Is(err, domain.ErrInProgress) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, b := range surplus {
+		if err := w.databases.DeleteSnapshot(ctx, b.Snapshot); err != nil {
+			return fmt.Errorf("remove backup %s: %w", b.ID, err)
+		}
+		if err := w.store.ForgetBackup(ctx, b.ID); err != nil {
+			return err
+		}
+	}
+	// One that failed is tried again in the next hour.
+	_, err = w.store.CreateTask(ctx, domain.NewTask{InstallationID: i.ID, Kind: domain.OperationBackup, Expected: i.Generation,
+		IdempotencyKey: fmt.Sprintf("scheduled-%d", w.now().Unix()/3600), CreatedBy: "service:starport", Scheduled: true})
+	for _, later := range []error{domain.ErrInProgress, domain.ErrStale, domain.ErrNotReady, domain.ErrUninstalled, domain.ErrIdempotencyMismatch} {
+		err = ignore(err, later)
+	}
+	return err
 }
 
 // release makes sure that nothing writes to the drive any more, and only then

@@ -3,6 +3,7 @@
 package domain
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -29,6 +30,9 @@ const (
 	maxSecretName = 64
 	maxEnvBytes   = 64 << 10
 	maxSeconds    = 3600
+	maxSchema     = 128
+	// reservedEnv starts the variables that Starport sets itself.
+	reservedEnv = "STARPORT_"
 	// maxProbeTimeout is Nexus's limit.
 	maxProbeTimeout = 600
 
@@ -154,11 +158,16 @@ func (c Component) StartupTimeout() time.Duration {
 // Release is what an installation should run.
 type Release struct {
 	Components []Component `json:"components"`
-	// Database is the image of the managed database, and Jobs those of one-shot
-	// jobs by name. They are pinned with the components, and run by others.
-	Database *ImageRef           `json:"database,omitempty"`
-	Jobs     map[string]ImageRef `json:"jobs,omitempty"`
-	Catalog  *Catalog            `json:"catalog,omitempty"`
+	// Database is the managed database that the app needs. Without one an
+	// installation that has a database keeps it.
+	Database *DatabaseSpec `json:"database,omitempty"`
+	// Ingress has one intent per slot at most.
+	Ingress []IngressIntent `json:"ingress,omitempty"`
+	// Migration runs once before traffic moves to the revision.
+	Migration     *JobSpec      `json:"pre_switch_job,omitempty"`
+	Compatibility Compatibility `json:"migration_compatibility,omitempty"`
+	SchemaVersion string        `json:"schema_version,omitempty"`
+	Catalog       *Catalog      `json:"catalog,omitempty"`
 }
 
 // Catalog says which catalog entry a release was made from. It is only shown.
@@ -199,31 +208,87 @@ func (r Release) WithDefaults() Release {
 			}
 			c.Readiness = &p
 		}
-		c.SecretFiles = append([]SecretFile(nil), c.SecretFiles...)
-		for j := range c.SecretFiles {
-			if c.SecretFiles[j].Mode == 0 {
-				c.SecretFiles[j].Mode = defaultMode
-			}
-		}
+		c.SecretFiles = withModes(c.SecretFiles)
 		components[i] = c
 	}
 	r.Components = components
+	if r.Database != nil {
+		d := r.Database.withDefaults()
+		r.Database = &d
+	}
+	r.Ingress = slices.Clone(r.Ingress)
+	for i := range r.Ingress {
+		if r.Ingress[i].Visibility == VisibilityUnspecified {
+			r.Ingress[i].Visibility = VisibilityInternalPrivate
+		}
+	}
+	if r.Migration != nil {
+		m := *r.Migration
+		m.SecretFiles = withModes(m.SecretFiles)
+		r.Migration = &m
+	}
 	return r
 }
 
-// WithSecret returns the release with each file of the secret on this version.
+func withModes(files []SecretFile) []SecretFile {
+	files = append([]SecretFile(nil), files...)
+	for i := range files {
+		if files[i].Mode == 0 {
+			files[i].Mode = defaultMode
+		}
+	}
+	return files
+}
+
+// WithSecret returns the release with each use of the secret on this version.
 func (r Release) WithSecret(s SecretVersion) Release {
-	r.Components = slices.Clone(r.Components)
-	for i := range r.Components {
-		files := slices.Clone(r.Components[i].SecretFiles)
+	with := func(files []SecretFile) []SecretFile {
+		files = slices.Clone(files)
 		for j := range files {
 			if files[j].Ref == s.Ref {
 				files[j].Version = s.Version
 			}
 		}
-		r.Components[i].SecretFiles = files
+		return files
+	}
+	r.Components = slices.Clone(r.Components)
+	for i := range r.Components {
+		r.Components[i].SecretFiles = with(r.Components[i].SecretFiles)
+	}
+	if r.Database != nil && r.Database.Credential.Ref == s.Ref {
+		d := *r.Database
+		d.Credential.Version = s.Version
+		r.Database = &d
+	}
+	if r.Migration != nil {
+		m := *r.Migration
+		m.SecretFiles = with(m.SecretFiles)
+		r.Migration = &m
 	}
 	return r
+}
+
+// Component returns the component with a name, or false.
+func (r Release) Component(name string) (Component, bool) {
+	i := slices.IndexFunc(r.Components, func(c Component) bool { return c.Name == name })
+	if i < 0 {
+		return Component{}, false
+	}
+	return r.Components[i], true
+}
+
+// EachSecretFile calls do with all files of each component and of the migration,
+// and what the request calls that one, until it fails.
+func (r Release) EachSecretFile(do func(files []SecretFile, field string) error) error {
+	for i, c := range r.Components {
+		if err := do(c.SecretFiles, fmt.Sprintf("release.components[%d]", i)); err != nil {
+			return err
+		}
+	}
+	if r.Migration != nil {
+		return do(r.Migration.SecretFiles, "release.pre_switch_job")
+	}
+	return nil
 }
 
 // Check checks a release as it is in a request.
@@ -245,18 +310,58 @@ func (r Release) Check() error {
 			return err
 		}
 	}
+	if err := r.checkIngress(); err != nil {
+		return err
+	}
+	if len(r.SchemaVersion) > maxSchema {
+		return invalid("release.schema_version", "want at most %d characters", maxSchema)
+	}
 	if r.Database != nil {
-		if err := r.Database.Check("release.database.image"); err != nil {
+		if _, err := r.Database.Normalize(); err != nil {
+			return err
+		}
+		if err := r.EachSecretFile((Database{Spec: *r.Database}).CheckSecretFiles); err != nil {
 			return err
 		}
 	}
-	for name, image := range r.Jobs {
-		if !nameRE.MatchString(name) {
-			return invalid("release.pre_switch_job.name", wantName)
+	if r.Migration != nil {
+		if r.Database == nil {
+			return invalid("release.pre_switch_job", "needs a database")
 		}
-		if err := image.Check("release.pre_switch_job.image"); err != nil {
+		if err := r.Migration.Validate("release.pre_switch_job"); err != nil {
 			return err
 		}
+	}
+	if r.Migration != nil || r.Compatibility != "" {
+		return r.Compatibility.CheckAutomatic()
+	}
+	return nil
+}
+
+func (r Release) checkIngress() error {
+	slots := map[string]bool{}
+	for i, in := range r.Ingress {
+		field := fmt.Sprintf("release.ingress[%d]", i)
+		c, found := r.Component(in.Component)
+		p, ok := c.PortNamed(in.Port)
+		switch {
+		case !nameRE.MatchString(in.Slot):
+			return invalid(field+".ingress_slot", wantName)
+		case slots[in.Slot]:
+			return invalid(field+".ingress_slot", "is used twice")
+		case !found || c.Role != RoleFront:
+			return invalid(field+".front_component", "want a front component of the release")
+		case !ok || !p.Publishable:
+			return invalid(field+".front_port", "want a publishable port of the component")
+		case in.ForwardAuthorization && !in.AppNativeAuth:
+			return invalid(field+".forward_authorization", "is only for apps with app_native_auth")
+		}
+		if _, err := in.Resolve(); errors.Is(err, ErrExposureUnsupported) {
+			return &FieldError{Field: field + ".visibility", Problem: "only a private ingress is supported", Kind: ErrExposureUnsupported}
+		} else if err != nil {
+			return invalid(field, "%v", err)
+		}
+		slots[in.Slot] = true
 	}
 	return nil
 }
@@ -293,6 +398,9 @@ func checkEnv(env map[string]string, field string) error {
 	for name, value := range env {
 		if !envRE.MatchString(name) || strings.ContainsRune(value, 0) {
 			return invalid(field, "%q isn't a variable", name)
+		}
+		if strings.HasPrefix(name, reservedEnv) {
+			return invalid(field, "only Starport sets %s", reservedEnv+"*")
 		}
 		size += len(name) + len(value)
 	}

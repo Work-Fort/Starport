@@ -592,7 +592,7 @@ func TestAnAdHocJobRunsOnce(t *testing.T) {
 		must(t, err)
 		w.pass()
 		vm := w.nexus.one("sp-job")
-		if vm == nil || vm.started != 1 || vm.body["network_id"] != "net_app" || vm.body["restart_policy"] != "none" || vm.body["env"] != nil {
+		if vm == nil || vm.started != 1 || vm.body["network_id"] != "net_app" || vm.body["restart_policy"] != "none" || len(vm.body["env"].(obj)) != 4 {
 			t.Fatalf("%+v", vm)
 		}
 		if files := vm.secrets; len(files) != 1 || files[0].(obj)["name"] != "db-password" {

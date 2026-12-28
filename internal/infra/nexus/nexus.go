@@ -12,7 +12,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -186,13 +188,33 @@ func (c *Client) EnsureNetwork(ctx context.Context, n domain.Network) (domain.Ne
 	return domain.Network{ID: found.GetId(), Name: found.GetName(), CIDR: found.GetCidr()}, nil
 }
 
+// environment adds to env where the other components of the same generation and the
+// database are. A VM is reached by its name on its network.
+func environment(env, peers map[string]string, d *domain.Database) map[string]string {
+	if len(peers) == 0 && d == nil {
+		return env
+	}
+	out := maps.Clone(env)
+	if out == nil {
+		out = map[string]string{}
+	}
+	for component, host := range peers {
+		out["STARPORT_HOST_"+strings.ToUpper(strings.ReplaceAll(component, "-", "_"))] = host
+	}
+	if d != nil {
+		out["STARPORT_DATABASE_HOST"], out["STARPORT_DATABASE_PORT"] = name("sp-db", string(d.ID)), strconv.Itoa(int(d.Spec.Port))
+		out["STARPORT_DATABASE_NAME"], out["STARPORT_DATABASE_USER"] = d.Spec.Role, d.Spec.Role
+	}
+	return out
+}
+
 // request returns what Nexus is asked to create. It names the secret files
 // nowhere: only a start has them, so repeating the create can't lose any.
 func request(w domain.Workload) *nexusv1.CreateVmRequest {
 	c := w.Component
 	req := &nexusv1.CreateVmRequest{
 		Name: w.Name, IdempotencyKey: w.Key, Image: w.Image, NetworkId: w.NetworkID, ProjectId: w.ProjectID,
-		Cores: c.Cores, MemoryMib: c.MemoryMiB, StopGraceSec: c.DrainSec, Env: c.Env, RestartPolicy: "always",
+		Cores: c.Cores, MemoryMib: c.MemoryMiB, StopGraceSec: c.DrainSec, Env: environment(c.Env, w.Peers, w.Database), RestartPolicy: "always",
 		Labels: map[string]string{labelInstallation: string(w.InstallationID),
 			labelGeneration: strconv.FormatInt(w.Generation, 10), labelComponent: c.Name},
 	}
@@ -217,7 +239,18 @@ func request(w domain.Workload) *nexusv1.CreateVmRequest {
 func resource(vm *nexusv1.Vm) domain.Resource {
 	r := domain.Resource{ID: vm.GetId(), Image: vm.GetImage(), NetworkID: vm.GetNetworkId(), Running: vm.GetState() == "running",
 		Draining: vm.GetDraining(), SecretsMissing: vm.GetLabels()[labelSecrets] == "missing",
-		Restarts: int(vm.GetRestartTries() + vm.GetHealth().GetRestarts())}
+		Restarts: int(vm.GetRestartTries() + vm.GetHealth().GetRestarts()), Node: vm.GetNodeId()}
+	for _, e := range vm.GetEndpoints() {
+		at, err := netip.ParseAddrPort(e.GetAddress())
+		speaks := domain.Protocol(e.GetProtocol())
+		if err != nil || (speaks != domain.ProtocolHTTP && speaks != domain.ProtocolHTTPS) {
+			continue // not published yet
+		}
+		if r.Endpoints == nil {
+			r.Endpoints = map[string]domain.Address{}
+		}
+		r.Endpoints[e.GetName()] = domain.Address{Protocol: speaks, Host: at.Addr().Unmap().String(), Port: int(at.Port())}
+	}
 	switch {
 	case r.Draining:
 		r.Health = domain.UnitDraining

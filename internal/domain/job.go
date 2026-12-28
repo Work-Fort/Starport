@@ -165,6 +165,8 @@ type JobRun struct {
 	CreatedAt      time.Time
 	StartedAt      time.Time // when it was last told to start
 	FinishedAt     time.Time
+	// Database is only set for a start, which tells the job where it is.
+	Database *Database
 }
 
 // JobPhase is what the runtime has of a job.

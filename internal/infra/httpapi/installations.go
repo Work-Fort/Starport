@@ -73,60 +73,137 @@ func (a *API) installations(mux *http.ServeMux) {
 		}
 		return toOperation(o), nil
 	})
+	a.lists(handle, all, one)
+	handle("GET "+one+"/jobs/{run}", http.StatusOK, func(c call) (proto.Message, error) {
+		r, err := a.Service.JobRun(c.Context(), c.who, c.project, c.id, domain.JobRunID(c.PathValue("run")))
+		if err != nil {
+			return nil, err
+		}
+		return toJobRun(r), nil
+	})
+	a.tasks(handle, one)
+	handle("POST "+one+"/rollbacks", http.StatusAccepted, func(c call) (proto.Message, error) {
+		in := &starportv1.RollbackRequest{}
+		return a.change(c, domain.OperationRollback, in, func() domain.Change {
+			return domain.Change{Key: in.GetIdempotencyKey(), Expected: in.GetExpectedGeneration(), Revision: domain.RevisionID(in.GetRevisionId())}
+		})
+	})
+	handle("POST "+one+"/uninstall", http.StatusAccepted, func(c call) (proto.Message, error) {
+		in := &starportv1.UninstallInstallationRequest{}
+		return a.change(c, domain.OperationUninstall, in, func() domain.Change {
+			return domain.Change{Key: in.GetIdempotencyKey(), Expected: in.GetExpectedGeneration()}
+		})
+	})
 	handle("POST "+one+"/rollouts", http.StatusAccepted, func(c call) (proto.Message, error) {
 		in := &starportv1.RolloutRequest{}
-		return a.change(c, in, func() (domain.Change, error) {
-			release, err := fromRelease(in.GetRelease())
-			return domain.Change{Kind: domain.OperationRollout, Key: in.GetIdempotencyKey(), Expected: in.GetExpectedGeneration(), Release: release}, err
+		return a.change(c, domain.OperationRollout, in, func() domain.Change {
+			return domain.Change{Key: in.GetIdempotencyKey(), Expected: in.GetExpectedGeneration(), Release: fromRelease(in.GetRelease())}
 		})
 	})
 	handle("POST "+one+"/stop", http.StatusAccepted, func(c call) (proto.Message, error) {
 		in := &starportv1.StopInstallationRequest{}
-		return a.change(c, in, func() (domain.Change, error) {
-			return domain.Change{Kind: domain.OperationStop, Key: in.GetIdempotencyKey(), Expected: in.GetExpectedGeneration()}, nil
+		return a.change(c, domain.OperationStop, in, func() domain.Change {
+			return domain.Change{Key: in.GetIdempotencyKey(), Expected: in.GetExpectedGeneration()}
 		})
 	})
 	handle("POST "+one+"/start", http.StatusAccepted, func(c call) (proto.Message, error) {
 		in := &starportv1.StartInstallationRequest{}
-		return a.change(c, in, func() (domain.Change, error) {
-			return domain.Change{Kind: domain.OperationStart, Key: in.GetIdempotencyKey(), Expected: in.GetExpectedGeneration()}, nil
+		return a.change(c, domain.OperationStart, in, func() domain.Change {
+			return domain.Change{Key: in.GetIdempotencyKey(), Expected: in.GetExpectedGeneration()}
 		})
 	})
 }
 
 func (a *API) create(c call) (proto.Message, error) {
 	in := &starportv1.CreateInstallationRequest{}
-	return a.change(c, in, func() (domain.Change, error) {
-		release, err := fromRelease(in.GetRelease())
-		return domain.Change{Kind: domain.OperationDeploy, Key: in.GetIdempotencyKey(), Slug: in.GetSlug(),
-			DisplayName: in.GetDisplayName(), Release: release}, err
+	return a.change(c, domain.OperationDeploy, in, func() domain.Change {
+		return domain.Change{Key: in.GetIdempotencyKey(), Slug: in.GetSlug(), DisplayName: in.GetDisplayName(), Release: fromRelease(in.GetRelease())}
+	})
+}
+
+// tasks serves what is done with a database, and ad hoc jobs.
+func (a *API) tasks(handle func(string, int, func(call) (proto.Message, error)), one string) {
+	task := func(path string, kind domain.OperationKind, read func() (proto.Message, func() domain.NewTask)) {
+		handle("POST "+one+path, http.StatusAccepted, func(c call) (proto.Message, error) {
+			if err := a.Tasks.MayRequest(c.Context(), c.who, c.project, c.id, kind); err != nil {
+				return nil, err
+			}
+			in, get := read()
+			if err := decode(c, in); err != nil {
+				return nil, err
+			}
+			n := get()
+			n.InstallationID, n.Kind = c.id, kind
+			t, err := a.Tasks.Request(c.Context(), c.who, c.project, n)
+			if err != nil {
+				return nil, err
+			}
+			o, err := a.Tasks.Operation(c.Context(), t)
+			if err != nil {
+				return nil, err
+			}
+			return toOperation(o), nil
+		})
+	}
+	task("/database/backups", domain.OperationBackup, func() (proto.Message, func() domain.NewTask) {
+		in := &starportv1.CreateDatabaseBackupRequest{}
+		return in, func() domain.NewTask {
+			return domain.NewTask{IdempotencyKey: in.GetIdempotencyKey(), Expected: in.GetExpectedGeneration()}
+		}
+	})
+	task("/database/restore", domain.OperationRestore, func() (proto.Message, func() domain.NewTask) {
+		in := &starportv1.RestoreDatabaseRequest{}
+		return in, func() domain.NewTask {
+			return domain.NewTask{IdempotencyKey: in.GetIdempotencyKey(), Expected: in.GetExpectedGeneration(),
+				BackupID: domain.BackupID(in.GetBackupId()), Target: in.GetTargetName(), StorageGiB: in.GetTargetStorageGib()}
+		}
+	})
+	task("/database/rotate-credentials", domain.OperationRotate, func() (proto.Message, func() domain.NewTask) {
+		in := &starportv1.RotateDatabaseCredentialsRequest{}
+		return in, func() domain.NewTask {
+			return domain.NewTask{IdempotencyKey: in.GetIdempotencyKey(), Expected: in.GetExpectedGeneration(), Version: in.GetCredentialVersion()}
+		}
+	})
+	task("/jobs", domain.OperationJob, func() (proto.Message, func() domain.NewTask) {
+		in := &starportv1.RunOneShotJobRequest{}
+		return in, func() domain.NewTask {
+			n := domain.NewTask{IdempotencyKey: in.GetIdempotencyKey(), Expected: in.GetExpectedGeneration(), Purpose: purposes[in.GetPurpose()]}
+			if job := fromJob(in.GetJob()); job != nil {
+				n.Job = *job
+			}
+			return n
+		}
 	})
 }
 
 // change checks what the caller may do before it reads the request into in.
-func (a *API) change(c call, in proto.Message, read func() (domain.Change, error)) (proto.Message, error) {
-	if err := a.Service.MayChange(c.Context(), c.who, c.project, c.id); err != nil {
+func (a *API) change(c call, kind domain.OperationKind, in proto.Message, read func() domain.Change) (proto.Message, error) {
+	if err := a.Service.MayChange(c.Context(), c.who, c.project, c.id, kind); err != nil {
 		return nil, err
 	}
-	body, err := io.ReadAll(c.Body)
-	if err != nil {
-		return nil, &domain.FieldError{Problem: "the body can't be read or is too large", Kind: domain.ErrInvalid}
-	}
-	// Unknown fields and enum names are refused. The cause isn't passed on: it can
-	// quote what was sent.
-	if err := (protojson.UnmarshalOptions{}).Unmarshal(body, in); err != nil {
-		return nil, &domain.FieldError{Problem: "the body isn't a " + string(in.ProtoReflect().Descriptor().FullName()), Kind: domain.ErrInvalid}
-	}
-	out, err := read()
-	if err != nil {
+	if err := decode(c, in); err != nil {
 		return nil, err
 	}
-	out.Caller, out.ProjectID, out.Installation = c.who, c.project, c.id
+	out := read()
+	out.Kind, out.Caller, out.ProjectID, out.Installation = kind, c.who, c.project, c.id
 	o, err := a.Service.Submit(c.Context(), out)
 	if err != nil {
 		return nil, err
 	}
 	return toOperation(o), nil
+}
+
+// decode reads the body into in. Unknown fields, and unknown names and numbers of
+// enums, are refused. The cause isn't passed on: it can quote what was sent.
+func decode(c call, in proto.Message) error {
+	body, err := io.ReadAll(c.Body)
+	if err != nil {
+		return &domain.FieldError{Problem: "the body can't be read or is too large", Kind: domain.ErrInvalid}
+	}
+	if err := (protojson.UnmarshalOptions{}).Unmarshal(body, in); err != nil || unknownEnum(in.ProtoReflect()) {
+		return &domain.FieldError{Problem: "the body isn't a " + string(in.ProtoReflect().Descriptor().FullName()), Kind: domain.ErrInvalid}
+	}
+	return nil
 }
 
 func (a *API) identify(r *http.Request) (domain.Principal, error) {
@@ -172,8 +249,21 @@ func refuse(w http.ResponseWriter, err error) {
 	case errors.As(err, &open):
 		set(http.StatusConflict, starportv1.StarportErrorCode_STARPORT_ERROR_CODE_OPERATION_IN_PROGRESS, "Another operation hasn't ended.")
 		out.OperationId = string(open.Operation)
+	case errors.Is(err, domain.ErrRollbackBlocked):
+		set(http.StatusConflict, starportv1.StarportErrorCode_STARPORT_ERROR_CODE_ROLLBACK_BLOCKED, "There is no way back to that revision. Roll out a new release.")
+	case errors.Is(err, domain.ErrSingleWriter):
+		set(http.StatusConflict, starportv1.StarportErrorCode_STARPORT_ERROR_CODE_SINGLE_WRITER_CONFLICT, "Something else may still write to the drive.")
+	case errors.Is(err, domain.ErrOutcomeUnknown):
+		set(http.StatusConflict, starportv1.StarportErrorCode_STARPORT_ERROR_CODE_MIGRATION_OUTCOME_UNKNOWN, "It isn't known yet whether the migration succeeded.")
+	case errors.Is(err, domain.ErrNotAutomatic):
+		set(http.StatusUnprocessableEntity, starportv1.StarportErrorCode_STARPORT_ERROR_CODE_MIGRATION_NOT_AUTOMATIC, "Starport doesn't run such a migration or upgrade.")
+	case errors.Is(err, domain.ErrExposureUnsupported):
+		set(http.StatusUnprocessableEntity, starportv1.StarportErrorCode_STARPORT_ERROR_CODE_EXPOSURE_UNSUPPORTED, "Only a private ingress is supported.")
+	case errors.Is(err, domain.ErrNotReady):
+		set(http.StatusServiceUnavailable, starportv1.StarportErrorCode_STARPORT_ERROR_CODE_UNAVAILABLE, "The database isn't ready yet. Try again later.")
+		w.Header().Set("Retry-After", "5")
 	case errors.Is(err, domain.ErrConflict):
-		set(http.StatusConflict, starportv1.StarportErrorCode_STARPORT_ERROR_CODE_ALREADY_EXISTS, "The slug is taken.")
+		set(http.StatusConflict, starportv1.StarportErrorCode_STARPORT_ERROR_CODE_ALREADY_EXISTS, "The name is taken.")
 	case errors.Is(err, domain.ErrInvalid):
 		set(http.StatusBadRequest, starportv1.StarportErrorCode_STARPORT_ERROR_CODE_INVALID_ARGUMENT, "The request is invalid.")
 	default:

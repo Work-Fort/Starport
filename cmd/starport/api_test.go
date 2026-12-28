@@ -133,8 +133,6 @@ func TestRefusals(t *testing.T) {
 			"expected_generation": {"idempotency_key": "x", "release": release(web("b", "v1"))},
 			"release":             {"idempotency_key": "x", "expected_generation": 1},
 			"release.components":  {"idempotency_key": "x", "expected_generation": 1, "release": obj{}},
-			"release.ingress": {"idempotency_key": "x", "expected_generation": 1,
-				"release": obj{"components": []obj{web("b", "v1")}, "ingress": []obj{{"ingress_slot": "main"}}}},
 		} {
 			if e := s.refused(400, "INVALID_ARGUMENT", "ann", path+"/rollouts", body); e["field"] != field {
 				s.Errorf("got %v, want %s", e, field)

@@ -21,12 +21,28 @@ func Each(t *testing.T, test func(t *testing.T, db string)) {
 	t.Helper()
 	t.Run("sqlite", func(t *testing.T) {
 		t.Parallel()
-		test(t, filepath.Join(t.TempDir(), "starport.db"))
+		test(t, filepath.Join(memory(t), "starport.db"))
 	})
 	t.Run("postgres", func(t *testing.T) {
 		t.Parallel()
 		test(t, postgres(t))
 	})
+}
+
+// memory returns a new directory in memory if the system has some to offer: SQLite
+// waits for the disk after each change, which is most of the time of the tests.
+func memory(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/dev/shm", "starport-test-")
+	if err != nil {
+		return t.TempDir()
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(dir); err != nil {
+			t.Error(err)
+		}
+	})
+	return dir
 }
 
 func postgres(t *testing.T) string {

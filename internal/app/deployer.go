@@ -28,6 +28,10 @@ type Deployer struct {
 	compute  domain.Compute
 	secrets  domain.SecretResolver
 	now      func() time.Time
+	// worker runs the databases and migrations, and ingress moves the traffic.
+	// Without them no release may need any.
+	worker  *Worker
+	ingress *Ingress
 }
 
 var _ domain.Runtime = (*Deployer)(nil)
@@ -35,6 +39,24 @@ var _ domain.Runtime = (*Deployer)(nil)
 // NewDeployer returns a Deployer. now is the clock.
 func NewDeployer(store domain.RuntimeStore, registry domain.Registry, compute domain.Compute, secrets domain.SecretResolver, now func() time.Time) *Deployer {
 	return &Deployer{store: store, registry: registry, compute: compute, secrets: secrets, now: now}
+}
+
+// With has the Deployer use worker for databases and migrations, and ingress for
+// traffic. In turn worker has the Deployer look after the traffic during its tasks.
+func (d *Deployer) With(worker *Worker, ingress *Ingress) *Deployer {
+	d.worker, d.ingress = worker, ingress
+	worker.guard = func(ctx context.Context, id domain.InstallationID) error {
+		i, err := d.store.Installation(ctx, id)
+		if err != nil {
+			return err
+		}
+		e, err := enrolled(ctx, d.store, i)
+		if err != nil {
+			return err
+		}
+		return d.guard(ctx, i, e)
+	}
+	return d
 }
 
 // Apply implements domain.Runtime.
@@ -46,6 +68,13 @@ func (d *Deployer) Apply(ctx context.Context, op domain.Operation) (domain.Obser
 	}
 	if op.Desired == domain.DesiredStopped {
 		reached.ResourceID = i.Observed.ResourceID
+		if i.Generation != op.Generation {
+			return reached, domain.ErrStale
+		}
+		// Ports are only given up once nothing leads to them.
+		if err := d.withdraw(ctx, i, nil); err != nil {
+			return reached, err
+		}
 		return reached, d.removeUnits(ctx, i.ID, func(domain.Unit) bool { return true })
 	}
 	e, err := enrolled(ctx, d.store, i)
@@ -59,34 +88,15 @@ func (d *Deployer) Apply(ctx context.Context, op domain.Operation) (domain.Obser
 	if target.InstallationID != i.ID {
 		return domain.Observation{}, fmt.Errorf("revision %s is of another installation: %w", target.ID, domain.ErrPermissionDenied)
 	}
-	for _, c := range target.Release.Components {
-		if err := mayHaveSecrets(e, c); err != nil {
-			return domain.Observation{}, err
-		}
+	if i.Generation != op.Generation {
+		return domain.Observation{}, domain.ErrStale
 	}
-	// Images are kept before anything runs. Without that nothing starts.
-	fence := func() error { return d.store.CheckOpen(ctx, op.ID) }
-	if err := d.pinTarget(ctx, i, e, target.Release, op, fence); err != nil {
-		return domain.Observation{}, fmt.Errorf("pin the images: %w", err)
-	}
-	if err := fence(); err != nil {
+	r := &rollout{Deployer: d, i: i, enrollment: e, op: op, target: target}
+	if err := r.run(ctx); err != nil {
 		return domain.Observation{}, err
 	}
-	network, err := d.compute.EnsureNetwork(ctx, domain.Network{Name: networkName(i.ID), CIDR: e.NetworkCIDR})
-	if err != nil {
-		return domain.Observation{}, fmt.Errorf("private network: %w", err)
-	}
-	reached.ResourceID = network.ID
-	var waiting error
-	for _, c := range target.Release.Components {
-		err := d.runUnit(ctx, i, e, op, network, c, fence)
-		if errors.Is(err, domain.ErrNotReady) {
-			waiting = err // the others can start meanwhile
-		} else if err != nil {
-			return domain.Observation{}, fmt.Errorf("component %s: %w", c.Name, err)
-		}
-	}
-	return reached, waiting
+	reached.ResourceID = r.network.ID
+	return reached, nil
 }
 
 // enrolled returns what the operator allows the installation now.
@@ -98,8 +108,21 @@ func enrolled(ctx context.Context, store domain.EnrollmentReader, i domain.Insta
 	return e, unavailable(err)
 }
 
-// mayHaveSecrets checks that the installation is still allowed every secret.
-func mayHaveSecrets(e domain.Enrollment, c domain.Component) error {
+// mayHaveSecrets checks that the installation is still allowed every secret of the
+// components and of the database.
+func mayHaveSecrets(e domain.Enrollment, r domain.Release) error {
+	for _, c := range r.Components {
+		if err := mayHaveFiles(e, c); err != nil {
+			return err
+		}
+	}
+	if r.Database != nil && !slices.Contains(e.Secrets, r.Database.Credential.Ref) {
+		return fmt.Errorf("the installation may not have the password of its database: %w", domain.ErrPermissionDenied)
+	}
+	return nil
+}
+
+func mayHaveFiles(e domain.Enrollment, c domain.Component) error {
 	for _, f := range c.SecretFiles {
 		if !slices.Contains(e.Secrets, f.Ref) {
 			return fmt.Errorf("the installation may not have the secret for %s of %s: %w", f.Filename, c.Name, domain.ErrPermissionDenied)
@@ -202,47 +225,55 @@ func workloadKey(u domain.Unit, c domain.Component) (string, error) {
 	return "starport-" + hex.EncodeToString(sum[:]), err
 }
 
-// runUnit makes and starts one component, and fails with ErrNotReady until it
-// works.
-func (d *Deployer) runUnit(ctx context.Context, i domain.Installation, e domain.Enrollment, op domain.Operation, network domain.Network, c domain.Component, fence func() error) error {
-	u, err := d.store.AddUnit(ctx, op.ID, domain.Unit{InstallationID: i.ID, Generation: op.Generation, Component: c.Name,
-		Revision: op.Revision, Name: unitName(i.ID, op.Generation, c.Name)})
+// unit is a component of a rollout and what the runtime has of it.
+type unit struct {
+	domain.Unit
+	c    domain.Component
+	seen domain.Resource
+}
+
+// stage makes one component without starting it, on the private network only.
+func (r *rollout) stage(ctx context.Context, c domain.Component) (unit, error) {
+	u, err := r.store.AddUnit(ctx, r.op.ID, domain.Unit{InstallationID: r.i.ID, Generation: r.op.Generation, Component: c.Name,
+		Revision: r.target.ID, Name: unitName(r.i.ID, r.op.Generation, c.Name)})
 	if err != nil {
-		return err
+		return unit{}, err
 	}
-	var r domain.Resource
+	var seen domain.Resource
 	if u.ResourceID != "" {
-		r, err = d.compute.Find(ctx, u)
+		seen, err = r.compute.Find(ctx, u)
 	} else {
-		r, err = d.create(ctx, i, e, u, network, c, fence)
+		seen, err = r.create(ctx, u, c)
 	}
 	if err != nil {
-		return err
+		return unit{}, err
 	}
-	if !strings.HasSuffix(r.Image, "@"+c.Image.Digest) || r.NetworkID != network.ID {
-		return fmt.Errorf("%s runs something else or elsewhere: %w", u.Name, domain.ErrConflict)
+	if !strings.HasSuffix(seen.Image, "@"+c.Image.Digest) || seen.NetworkID != r.network.ID {
+		return unit{}, fmt.Errorf("%s runs something else or elsewhere: %w", u.Name, domain.ErrConflict)
 	}
-	u.ResourceID = r.ID
-	if err := d.save(ctx, &u, r); err != nil {
-		return err
-	}
-	if u.StartedAt.IsZero() || r.SecretsMissing {
-		if err := d.start(ctx, e, u, r, c, fence); err != nil {
+	u.ResourceID = seen.ID
+	return unit{u, c, seen}, r.save(ctx, &u, seen)
+}
+
+// runUnit starts one component, and fails with ErrNotReady until it works.
+func (r *rollout) runUnit(ctx context.Context, u unit) error {
+	if u.StartedAt.IsZero() || u.seen.SecretsMissing {
+		if err := r.start(ctx, r.enrollment, u.Unit, u.seen, u.c, func() error { return r.fence(ctx) }); err != nil {
 			return err
 		}
 		return domain.ErrNotReady
 	}
-	if u.Health == domain.UnitHealthy {
+	switch {
+	case u.seen.Health == domain.UnitHealthy:
 		return nil
-	}
-	if d.now().After(u.StartedAt.Add(c.StartupTimeout())) {
+	case r.now().After(u.StartedAt.Add(u.c.StartupTimeout())):
 		return domain.ErrStartupTimeout
 	}
 	return domain.ErrNotReady
 }
 
-func (d *Deployer) create(ctx context.Context, i domain.Installation, e domain.Enrollment, u domain.Unit, network domain.Network, c domain.Component, fence func() error) (domain.Resource, error) {
-	ref, err := d.registry.PullRef(ctx, e, c.Image)
+func (r *rollout) create(ctx context.Context, u domain.Unit, c domain.Component) (domain.Resource, error) {
+	ref, err := r.registry.PullRef(ctx, r.enrollment, c.Image)
 	if err != nil {
 		return domain.Resource{}, fmt.Errorf("find the image: %w", err)
 	}
@@ -250,11 +281,15 @@ func (d *Deployer) create(ctx context.Context, i domain.Installation, e domain.E
 	if err != nil {
 		return domain.Resource{}, err
 	}
-	if err := fence(); err != nil {
+	if err := r.fence(ctx); err != nil {
 		return domain.Resource{}, err
 	}
-	return d.compute.Create(ctx, domain.Workload{Name: u.Name, Key: key, InstallationID: i.ID, Generation: u.Generation,
-		ProjectID: i.ProjectID, NetworkID: network.ID, Image: ref, Component: c})
+	peers := map[string]string{}
+	for _, p := range r.target.Release.Components {
+		peers[p.Name] = unitName(r.i.ID, u.Generation, p.Name)
+	}
+	return r.compute.Create(ctx, domain.Workload{Name: u.Name, Key: key, InstallationID: r.i.ID, Generation: u.Generation,
+		ProjectID: r.i.ProjectID, NetworkID: r.network.ID, Image: ref, Component: c, Peers: peers, Database: r.database})
 }
 
 func (d *Deployer) save(ctx context.Context, u *domain.Unit, r domain.Resource) error {
@@ -273,7 +308,7 @@ func (d *Deployer) start(ctx context.Context, e domain.Enrollment, u domain.Unit
 		u.StartedAt = d.now()
 		return d.store.SaveUnit(ctx, u)
 	}
-	if err := mayHaveSecrets(e, c); err != nil {
+	if err := mayHaveFiles(e, c); err != nil {
 		return err
 	}
 	var files []domain.ResolvedFile
@@ -402,7 +437,15 @@ func (d *Deployer) Maintain(ctx context.Context, id domain.InstallationID) error
 	serves := func(u domain.Unit) bool {
 		return i.Observed.State == domain.DesiredRunning && u.Generation == i.Observed.Generation
 	}
-	errs := []error{ignore(d.removeUnits(ctx, id, func(u domain.Unit) bool { return !serves(u) }), domain.ErrNotReady)}
+	active, err := d.active(ctx, i)
+	if err != nil {
+		return err
+	}
+	safe, err := d.settleIngress(ctx, i, active)
+	errs := []error{err}
+	if safe { // nothing leads to the units that go
+		errs = append(errs, ignore(d.removeUnits(ctx, id, func(u domain.Unit) bool { return !serves(u) }), domain.ErrNotReady))
+	}
 	units, err := d.store.Units(ctx, id)
 	errs = append(errs, err)
 	for _, u := range units {
@@ -412,8 +455,17 @@ func (d *Deployer) Maintain(ctx context.Context, id domain.InstallationID) error
 			}
 		}
 	}
-	errs = append(errs, d.settlePins(ctx, i, settled))
+	errs = append(errs, d.settleDatabase(ctx, i, active), d.settlePins(ctx, i, active, settled))
 	return ignore(errors.Join(errs...), domain.ErrStale)
+}
+
+// active returns the release that runs or would run again, or nil.
+func (d *Deployer) active(ctx context.Context, i domain.Installation) (*domain.Release, error) {
+	if i.ActiveRevision == "" || !i.UninstalledAt.IsZero() {
+		return nil, nil
+	}
+	r, err := d.store.Revision(ctx, i.ActiveRevision)
+	return &r.Release, err
 }
 
 // settled fails with ErrStale if the installation has moved on or is about to.
@@ -461,20 +513,19 @@ func (d *Deployer) watch(ctx context.Context, i domain.Installation, u domain.Un
 
 // settlePins makes the pins fit the active revision, also after a failed rollout,
 // and ends rollback windows. After an uninstall only the database keeps its pin.
-func (d *Deployer) settlePins(ctx context.Context, i domain.Installation, settled func() error) error {
-	var active *domain.Release
-	if i.ActiveRevision != "" && i.UninstalledAt.IsZero() {
-		r, err := d.store.Revision(ctx, i.ActiveRevision)
-		if err != nil {
-			return err
-		}
-		active = &r.Release
-	}
+func (d *Deployer) settlePins(ctx context.Context, i domain.Installation, active *domain.Release, settled func() error) error {
 	held, err := d.store.Pins(ctx, i.ID)
 	if err != nil {
 		return err
 	}
 	plan := domain.SettlePins(active, held, d.now())
+	if !i.UninstalledAt.IsZero() { // no job runs any more; only the database is kept
+		for _, h := range held {
+			if h.Subject == domain.SubjectAdHocJob {
+				plan.Remove = append(plan.Remove, h)
+			}
+		}
+	}
 	if len(plan.Keep)+len(plan.Remove) == 0 {
 		return nil
 	}

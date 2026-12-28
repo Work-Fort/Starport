@@ -106,6 +106,14 @@ func (s *Store) EnsureDatabase(ctx context.Context, n domain.NewDatabase) (d dom
 			if err := d.CheckRelease(spec); err != nil {
 				return err
 			}
+			policy := d.Spec
+			policy.Backup = spec.Backup
+			if spec == policy { // nothing that the instance is made of
+				if err := q.exec(ctx, `UPDATE databases SET spec = ?, updated_at = ? WHERE id = ?`, string(text), ms, d.ID); err != nil {
+					return err
+				}
+				break
+			}
 			if err := q.noTask(ctx, i.ID); err != nil {
 				return err
 			}

@@ -19,6 +19,7 @@ import (
 	"github.com/Work-Fort/Starport/internal/infra/httpapi"
 	"github.com/Work-Fort/Starport/internal/infra/nexus"
 	"github.com/Work-Fort/Starport/internal/infra/oidc"
+	"github.com/Work-Fort/Starport/internal/infra/peer"
 	"github.com/Work-Fort/Starport/internal/infra/secretfiles"
 	"github.com/Work-Fort/Starport/internal/infra/sqlstore"
 )
@@ -39,7 +40,8 @@ func runDaemon(ctx context.Context, cfg *config.Config) (err error) {
 	}
 	defer func() { err = errors.Join(err, store.Close()) }()
 
-	api := &httpapi.API{Health: app.NewHealth(store), Version: Version, Service: app.NewService(store, store, store)}
+	service := app.NewService(store, store, store)
+	api := &httpapi.API{Health: app.NewHealth(store), Version: Version, Service: service, Tasks: app.NewTasks(service, store)}
 	// The background work ends before the database closes.
 	ctx, stop := context.WithCancel(ctx)
 	var background sync.WaitGroup
@@ -57,8 +59,10 @@ func runDaemon(ctx context.Context, cfg *config.Config) (err error) {
 	secrets := secretfiles.New(cfg.SecretsDir)
 	registry, compute := factory.New(store, secrets), nexus.New(store, secrets)
 	deployer := app.NewDeployer(store, registry, compute, secrets, time.Now)
-	background.Go(func() { app.NewReconciler(store, store, deployer).Run(ctx, reconcileEvery) })
 	worker := app.NewWorker(store, app.Runtimes{Databases: nexus.NewDatabases(compute), Jobs: nexus.NewJobs(compute), Secrets: secrets, Registry: registry})
+	peers := peer.New(store, secrets)
+	deployer.With(worker, app.NewIngress(store, peers, peers))
+	background.Go(func() { app.NewReconciler(store, store, deployer).Run(ctx, reconcileEvery) })
 	background.Go(func() { worker.Run(ctx, reconcileEvery) })
 
 	server := api.Server(cfg.Addr)

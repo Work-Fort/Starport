@@ -80,10 +80,15 @@ func (r *Reconciler) Pass(ctx context.Context) error {
 }
 
 // judge says why an operation can't go on, and whether trying again is pointless.
-// A stop is always tried again: what runs must not be forgotten.
+// A stop is always tried again: what runs must not be forgotten. So is a rotation,
+// since the password was changed already.
 func judge(op domain.Operation, err error) (code domain.FailureCode, final bool) {
 	switch {
-	case errors.Is(err, domain.ErrUnavailable):
+	case errors.Is(err, domain.ErrOutcomeUnknown):
+		return domain.FailureOutcomeUnknown, false
+	case errors.Is(err, domain.ErrSingleWriter):
+		return domain.FailureSingleWriter, false
+	case errors.Is(err, domain.ErrUnavailable), errors.Is(err, domain.ErrNodeExposed):
 		return domain.FailureUnavailable, false
 	case errors.Is(err, domain.ErrSecretsMissing):
 		return domain.FailureSecretsMissing, false
@@ -91,6 +96,12 @@ func judge(op domain.Operation, err error) (code domain.FailureCode, final bool)
 		code = domain.FailureDenied
 	case errors.Is(err, domain.ErrStartupTimeout):
 		code = domain.FailureNotReady
+	case errors.Is(err, domain.ErrRouteMismatch):
+		code = domain.FailureRoute
+	case errors.Is(err, domain.ErrJobFailed):
+		code = domain.FailureJob
+	case errors.Is(err, domain.ErrNotAutomatic):
+		code = domain.FailureNotAutomatic
 	case errors.Is(err, domain.ErrInvalid), errors.Is(err, domain.ErrNotFound):
 		code = domain.FailureInvalid
 	case errors.Is(err, domain.ErrConflict):
@@ -98,7 +109,7 @@ func judge(op domain.Operation, err error) (code domain.FailureCode, final bool)
 	default:
 		return domain.FailureInternal, false
 	}
-	return code, op.Desired == domain.DesiredRunning
+	return code, op.Desired == domain.DesiredRunning && op.Kind != domain.OperationRotate
 }
 
 func (r *Reconciler) reconcile(ctx context.Context, op domain.Operation) error {
