@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS build
+# Go needs git for modules it fetches from their repository instead of the proxy.
+RUN apk add --no-cache git ca-certificates
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
