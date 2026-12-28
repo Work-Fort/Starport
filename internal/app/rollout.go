@@ -66,9 +66,18 @@ func (r *rollout) run(ctx context.Context) error {
 	if err := r.prepareData(ctx); err != nil {
 		return err
 	}
+	// All of them were made, so every address is known before the first one starts.
+	seen := map[string]domain.Resource{}
+	for _, u := range units {
+		seen[u.c.Name] = u.seen
+	}
+	env, err := r.addresses(ctx, r.i, r.enrollment, seen)
+	if err != nil {
+		return err
+	}
 	var waiting error
 	for _, u := range units {
-		err := r.runUnit(ctx, u)
+		err := r.runUnit(ctx, u, env)
 		if errors.Is(err, domain.ErrNotReady) {
 			waiting = err // the others can start meanwhile
 		} else if err != nil {
@@ -105,7 +114,7 @@ func (r *rollout) ensureDatabase(ctx context.Context) error {
 		if r.enrollment.RestoreCIDR == "" {
 			return fmt.Errorf("there is no network to check restores on: %w", domain.ErrPermissionDenied)
 		}
-		apart, err := r.compute.EnsureNetwork(ctx, domain.Network{Name: networkName(r.i.ID) + "-restore", CIDR: r.enrollment.RestoreCIDR})
+		apart, err := r.compute.EnsureNetwork(ctx, domain.Network{Name: restoreNetworkName(r.i.ID), CIDR: r.enrollment.RestoreCIDR})
 		if err != nil {
 			return fmt.Errorf("network for restores: %w", err)
 		}

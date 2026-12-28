@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -162,6 +163,9 @@ func (f *fakeFactory) handle(who, _ string, r *http.Request, in obj) (int, any) 
 
 type fakeVM struct {
 	request  obj
+	ip       string
+	env      obj // for the next start
+	told     obj // what the run got
 	id       string
 	state    string
 	draining bool
@@ -179,7 +183,25 @@ type fakeNexus struct {
 	vms      map[string]*fakeVM // by name
 	keys     map[string]obj     // the request a key was used for
 	made     int
-	sick     bool // new runs don't become healthy
+	sick     bool  // new runs don't become healthy
+	foreign  []obj // VMs that others made
+	noIP     bool  // new VMs get no address
+}
+
+// address returns the address of the nth VM on the network n.
+func address(n obj, nth int) string {
+	block, _ := n["cidr"].(string)
+	return fmt.Sprintf("%s.%d", block[:strings.LastIndex(block, ".")], 2+nth%250)
+}
+
+// patched returns env with the changes of a PATCH.
+func patched(env any, in obj) obj {
+	out := obj{}
+	for _, from := range []any{env, in["set"]} {
+		vars, _ := from.(obj)
+		maps.Copy(out, vars)
+	}
+	return out
 }
 
 func newNexus(t *testing.T) *fakeNexus {
@@ -197,7 +219,7 @@ func (v *fakeVM) view() obj {
 		labels["nexus.secrets"] = "missing"
 	}
 	out := obj{"id": v.id, "name": v.request["name"], "image": v.request["image"], "network_id": v.request["network_id"],
-		"state": v.state, "draining": v.draining, "labels": labels, "tags": nil, "created_at": "2026-12-28T00:00:00Z", "unknown": 1}
+		"ip": v.ip, "env": v.env, "state": v.state, "draining": v.draining, "labels": labels, "tags": nil, "created_at": "2026-12-28T00:00:00Z", "unknown": 1}
 	if list, ok := v.request["endpoints"].([]any); ok && v.host != "" {
 		var published []obj
 		for _, e := range list {
@@ -223,7 +245,7 @@ func (n *fakeNexus) handle(who, call string, r *http.Request, in obj) (int, any)
 		return status, obj{"code": "PROVISIONING_ERROR_CODE_" + code, "detail": fmt.Sprint(in)} // it may echo the request
 	}
 	if name, ok := strings.CutPrefix(r.URL.Path, "/v1/networks"); ok {
-		name = strings.TrimPrefix(name, "/")
+		name = strings.TrimPrefix(strings.TrimPrefix(name, "/"), "net_") // by name or ID
 		if r.Method == http.MethodPost {
 			name = in["name"].(string)
 			if n.networks[name] != nil {
@@ -255,9 +277,15 @@ func (n *fakeNexus) handle(who, call string, r *http.Request, in obj) (int, any)
 		}
 		n.made++
 		n.keys[key] = in
-		n.vms[name] = &fakeVM{request: in, id: fmt.Sprintf("vm_%d", n.made), state: "created"}
+		n.vms[name] = &fakeVM{request: in, id: fmt.Sprintf("vm_%d", n.made), state: "created", env: patched(in["env"], nil)}
+		if !n.noIP {
+			n.vms[name].ip = address(n.networks[strings.TrimPrefix(in["network_id"].(string), "net_")], n.made)
+		}
 		n.vms[name].host = fmt.Sprintf("10.0.1.7:%d", 30000+n.made)
 		return 201, obj{"vm": n.vms[name].view(), "revision": "1"}
+	}
+	if call == "GET /v1/vms" {
+		return 200, n.list()
 	}
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/v1/vms/"), "/")
 	var vm *fakeVM
@@ -278,6 +306,9 @@ func (n *fakeNexus) handle(who, call string, r *http.Request, in obj) (int, any)
 		}
 		delete(n.vms, vm.request["name"].(string))
 		return 204, nil
+	case r.Method == http.MethodPatch && parts[1] == "env":
+		vm.env = patched(vm.env, in)
+		return 200, vm.view()
 	case parts[1] == "start":
 		if vm.state == "running" {
 			return problem(409, "")
@@ -293,12 +324,21 @@ func (n *fakeNexus) handle(who, call string, r *http.Request, in obj) (int, any)
 		}
 		vm.state, vm.healthy, vm.missing = "running", !n.sick, false
 		vm.starts++
+		vm.told = vm.env
 		return 200, obj{"status": "started"}
 	case parts[1] == "stop":
 		vm.draining = vm.state == "running"
 		return 202, nil
 	}
 	return 500, nil
+}
+
+func (n *fakeNexus) list() []obj {
+	list := append([]obj{}, n.foreign...)
+	for _, v := range n.vms {
+		list = append(list, v.view())
+	}
+	return list
 }
 
 // tick ends what is draining.

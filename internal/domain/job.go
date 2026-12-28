@@ -165,8 +165,14 @@ type JobRun struct {
 	CreatedAt      time.Time
 	StartedAt      time.Time // when it was last told to start
 	FinishedAt     time.Time
-	// Database is only set for a start, which tells the job where it is.
-	Database *Database
+}
+
+// JobStart is what a job is started with.
+type JobStart struct {
+	Image   string // "<host>/<repository>@sha256:<hex>"
+	Network Network
+	Env     map[string]string // besides that of its JobSpec
+	Files   []ResolvedFile
 }
 
 // JobPhase is what the runtime has of a job.

@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -35,6 +34,8 @@ const (
 	labelInstallation = "starport.installation"
 	labelGeneration   = "starport.generation"
 	labelComponent    = "starport.component"
+	// labelNetwork has the name of the network that Starport made a VM for.
+	labelNetwork = "starport.network"
 	// Nexus sets this one.
 	labelSecrets = "nexus.secrets"
 
@@ -162,9 +163,64 @@ func (c *Client) send(ctx context.Context, method, path string, in proto.Message
 	return answer, nil
 }
 
-// private reports whether nothing outside of the network can reach into it.
-func private(n *nexusv1.VirtualNetwork) bool {
-	return !n.GetVpnExpose() && (n.GetIsolation() == "vpc" || n.GetIsolation() == "strict")
+// strict is the only isolation that also keeps the members of a network from the
+// host, its other networks and everything beyond.
+const strict = "strict"
+
+// closed reports whether nothing gets into the network or out of it. A rule could only
+// open it.
+func closed(n *nexusv1.VirtualNetwork) bool {
+	return !n.GetVpnExpose() && n.GetIsolation() == strict && len(n.GetFirewallRules()) == 0
+}
+
+// CheckNetwork implements domain.Compute.
+func (c *Client) CheckNetwork(ctx context.Context, n domain.Network) error {
+	if n.ID == "" {
+		return fmt.Errorf("no private network: %w", domain.ErrPermissionDenied)
+	}
+	var found nexusv1.VirtualNetwork
+	if err := c.call(ctx, http.MethodGet, path("networks", n.ID), nil, &found); err != nil {
+		return fmt.Errorf("network: %w", err)
+	}
+	return c.checkFound(ctx, n, &found)
+}
+
+// checkFound checks what Nexus says about n, and then who is on it.
+func (c *Client) checkFound(ctx context.Context, n domain.Network, found *nexusv1.VirtualNetwork) error {
+	if n.ID == "" || found.GetId() != n.ID || found.GetName() != n.Name || found.GetCidr() != n.CIDR || !closed(found) {
+		return fmt.Errorf("network %s isn't as closed as it has to be, or is another one: %w", n.Name, domain.ErrPermissionDenied)
+	}
+	// Nexus can't list by network. The list has all VMs of the node that the network
+	// is on, whoever they belong to.
+	b, err := c.send(ctx, http.MethodGet, "/v1/vms", nil)
+	if err != nil {
+		return fmt.Errorf("members of the network: %w", err)
+	}
+	var list []json.RawMessage
+	if err := json.Unmarshal(b, &list); err != nil || list == nil {
+		return fmt.Errorf("nexus gave no list of VMs: %w", domain.ErrUnavailable)
+	}
+	for _, raw := range list {
+		var vm nexusv1.Vm
+		if err := decode(raw, &vm); err != nil {
+			return err
+		}
+		if on := vm.GetNetworkId(); on != n.ID && on != n.Name {
+			continue
+		}
+		if labels := vm.GetLabels(); labels[labelNetwork] != n.Name || n.Only != "" && labels[labelKey] != n.Only {
+			return fmt.Errorf("VM %s doesn't belong on network %s: %w", vm.GetId(), n.Name, domain.ErrPermissionDenied)
+		}
+	}
+	return nil
+}
+
+// checkPlace refuses a VM that is elsewhere than on n, or that has ports on the host.
+func checkPlace(vm *nexusv1.Vm, n domain.Network) error {
+	if vm.GetNetworkId() != n.ID || len(vm.GetEndpoints()) > 0 {
+		return fmt.Errorf("VM %s isn't on network %s alone: %w", vm.GetId(), n.Name, domain.ErrPermissionDenied)
+	}
+	return nil
 }
 
 // EnsureNetwork implements domain.Compute.
@@ -174,7 +230,7 @@ func (c *Client) EnsureNetwork(ctx context.Context, n domain.Network) (domain.Ne
 	err := c.call(ctx, http.MethodGet, path, nil, &found)
 	if errors.Is(err, domain.ErrNotFound) {
 		err = c.call(ctx, http.MethodPost, "/v1/networks",
-			&nexusv1.CreateVirtualNetworkRequest{Name: n.Name, Cidr: n.CIDR, Isolation: "vpc"}, &found)
+			&nexusv1.CreateVirtualNetworkRequest{Name: n.Name, Cidr: n.CIDR, Isolation: strict}, &found)
 		if errors.Is(err, domain.ErrConflict) { // another got there first
 			err = c.call(ctx, http.MethodGet, path, nil, &found)
 		}
@@ -182,30 +238,8 @@ func (c *Client) EnsureNetwork(ctx context.Context, n domain.Network) (domain.Ne
 	if err != nil {
 		return domain.Network{}, err
 	}
-	if found.GetId() == "" || found.GetName() != n.Name || found.GetCidr() != n.CIDR || !private(&found) {
-		return domain.Network{}, fmt.Errorf("network %s isn't as private as it has to be: %w", n.Name, domain.ErrConflict)
-	}
-	return domain.Network{ID: found.GetId(), Name: found.GetName(), CIDR: found.GetCidr()}, nil
-}
-
-// environment adds to env where the other components of the same generation and the
-// database are. A VM is reached by its name on its network.
-func environment(env, peers map[string]string, d *domain.Database) map[string]string {
-	if len(peers) == 0 && d == nil {
-		return env
-	}
-	out := maps.Clone(env)
-	if out == nil {
-		out = map[string]string{}
-	}
-	for component, host := range peers {
-		out["STARPORT_HOST_"+strings.ToUpper(strings.ReplaceAll(component, "-", "_"))] = host
-	}
-	if d != nil {
-		out["STARPORT_DATABASE_HOST"], out["STARPORT_DATABASE_PORT"] = name("sp-db", string(d.ID)), strconv.Itoa(int(d.Spec.Port))
-		out["STARPORT_DATABASE_NAME"], out["STARPORT_DATABASE_USER"] = d.Spec.Role, d.Spec.Role
-	}
-	return out
+	n.ID = found.GetId()
+	return n, c.checkFound(ctx, n, &found)
 }
 
 // request returns what Nexus is asked to create. It names the secret files
@@ -213,10 +247,10 @@ func environment(env, peers map[string]string, d *domain.Database) map[string]st
 func request(w domain.Workload) *nexusv1.CreateVmRequest {
 	c := w.Component
 	req := &nexusv1.CreateVmRequest{
-		Name: w.Name, IdempotencyKey: w.Key, Image: w.Image, NetworkId: w.NetworkID, ProjectId: w.ProjectID,
-		Cores: c.Cores, MemoryMib: c.MemoryMiB, StopGraceSec: c.DrainSec, Env: environment(c.Env, w.Peers, w.Database), RestartPolicy: "always",
+		Name: w.Name, IdempotencyKey: w.Key, Image: w.Image, NetworkId: w.Network.ID, ProjectId: w.ProjectID,
+		Cores: c.Cores, MemoryMib: c.MemoryMiB, StopGraceSec: c.DrainSec, Env: c.Env, RestartPolicy: "always",
 		Labels: map[string]string{labelInstallation: string(w.InstallationID),
-			labelGeneration: strconv.FormatInt(w.Generation, 10), labelComponent: c.Name},
+			labelGeneration: strconv.FormatInt(w.Generation, 10), labelComponent: c.Name, labelNetwork: w.Network.Name},
 	}
 	if c.Role == domain.RoleFront {
 		// Nexus gives each endpoint a port on the host. All others have none.
@@ -237,7 +271,7 @@ func request(w domain.Workload) *nexusv1.CreateVmRequest {
 }
 
 func resource(vm *nexusv1.Vm) domain.Resource {
-	r := domain.Resource{ID: vm.GetId(), Image: vm.GetImage(), NetworkID: vm.GetNetworkId(), Running: vm.GetState() == "running",
+	r := domain.Resource{ID: vm.GetId(), Image: vm.GetImage(), NetworkID: vm.GetNetworkId(), IP: vm.GetIp(), Env: vm.GetEnv(), Running: vm.GetState() == "running",
 		Draining: vm.GetDraining(), SecretsMissing: vm.GetLabels()[labelSecrets] == "missing",
 		Restarts: int(vm.GetRestartTries() + vm.GetHealth().GetRestarts()), Node: vm.GetNodeId()}
 	for _, e := range vm.GetEndpoints() {
@@ -310,6 +344,21 @@ func again(err error) error {
 }
 
 func vmPath(id, action string) string { return "/v1/vms/" + url.PathEscape(id) + action }
+
+// SetEnv implements domain.Compute. It checks the answer: a VM must not start with
+// less than it needs, or with an address of before.
+func (c *Client) SetEnv(ctx context.Context, id string, env map[string]string) error {
+	var vm nexusv1.Vm
+	if err := c.call(ctx, http.MethodPatch, vmPath(id, "/env"), &nexusv1.PatchVmEnvRequest{Set: env}, &vm); err != nil {
+		return again(err)
+	}
+	for k, v := range env {
+		if have, ok := vm.GetEnv()[k]; !ok || have != v {
+			return fmt.Errorf("nexus didn't set %s: %w", k, domain.ErrUnavailable)
+		}
+	}
+	return nil
+}
 
 // secretFiles returns files for one start.
 func secretFiles(files []domain.ResolvedFile) []*nexusv1.VmSecretFile {

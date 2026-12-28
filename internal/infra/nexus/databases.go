@@ -88,21 +88,6 @@ func (c *Client) vm(ctx context.Context, name, key string) (*nexusv1.Vm, error) 
 	return &vm, nil
 }
 
-// checkNetwork refuses networks that others can reach into.
-func (c *Client) checkNetwork(ctx context.Context, id string) error {
-	if id == "" {
-		return fmt.Errorf("no private network: %w", domain.ErrPermissionDenied)
-	}
-	var n nexusv1.VirtualNetwork
-	if err := c.call(ctx, http.MethodGet, path("networks", id), nil, &n); err != nil {
-		return fmt.Errorf("network: %w", err)
-	}
-	if !private(&n) {
-		return fmt.Errorf("the network is not private: %w", domain.ErrPermissionDenied)
-	}
-	return nil
-}
-
 func epochOf(vm *nexusv1.Vm) int64 {
 	n, _ := strconv.ParseInt(vm.GetLabels()[labelEpoch], 10, 64) // 0 is no epoch
 	return n
@@ -188,9 +173,24 @@ func (r Databases) Running(ctx context.Context, i domain.Instance) (bool, error)
 	return r.answers(ctx, vm.GetId(), i.Spec.Port)
 }
 
+// Host implements domain.DatabaseRuntime.
+func (r Databases) Host(ctx context.Context, i domain.Instance) (string, error) {
+	vm, err := r.instance(ctx, i)
+	if err != nil {
+		return "", err
+	}
+	if vm == nil {
+		return "", fmt.Errorf("instance %d is gone: %w", i.Epoch, domain.ErrUnavailable)
+	}
+	if err := checkPlace(vm, i.Network); err != nil {
+		return "", err
+	}
+	return i.Network.Host(vm.GetIp())
+}
+
 // StartInstance implements domain.DatabaseRuntime.
 func (r Databases) StartInstance(ctx context.Context, i domain.Instance, password domain.Secret) error {
-	if err := r.c.checkNetwork(ctx, i.Network); err != nil {
+	if err := r.c.CheckNetwork(ctx, i.Network); err != nil {
 		return err
 	}
 	files := secretFiles([]domain.ResolvedFile{{SecretFile: domain.SecretFile{Filename: passwordFile, UID: postgresUID, GID: postgresUID}, Content: password}})
@@ -213,13 +213,13 @@ func (r Databases) StartInstance(ctx context.Context, i domain.Instance, passwor
 		var made nexusv1.CreateVmResponse
 		err := r.c.call(ctx, http.MethodPost, "/v1/keyed/vms", &nexusv1.CreateVmRequest{
 			Name:            name("sp-db", i.Key),
-			Labels:          map[string]string{labelKey: i.Key, labelEpoch: strconv.FormatInt(i.Epoch, 10)},
+			Labels:          map[string]string{labelKey: i.Key, labelEpoch: strconv.FormatInt(i.Epoch, 10), labelNetwork: i.Network.Name},
 			Tags:            []string{keepTag},
 			ProjectId:       i.ProjectID,
 			Image:           i.Image,
 			AllowRoot:       true,
 			AllowRootReason: "the entrypoint of the PostgreSQL image gives the data directory to its own user and then runs as that",
-			NetworkId:       i.Network,
+			NetworkId:       i.Network.ID,
 			Cores:           i.Spec.Resources.Cores,
 			MemoryMib:       i.Spec.Resources.MemoryMiB,
 			StopGraceSec:    stopGraceSec,
@@ -243,6 +243,9 @@ func (r Databases) StartInstance(ctx context.Context, i domain.Instance, passwor
 			return fmt.Errorf("create: %w", err)
 		}
 		vm = made.GetVm()
+	}
+	if err := checkPlace(vm, i.Network); err != nil {
+		return err
 	}
 	if vm.GetState() != "running" {
 		if err := r.attach(ctx, i.Drive, vm.GetId()); err != nil {
@@ -411,8 +414,7 @@ func (r Databases) fence(ctx context.Context, key string, epoch int64, drive str
 				return fmt.Errorf("detach the drive: %w", err)
 			}
 		}
-		// Its name is the address of the database, which the next instance needs. All
-		// data is on the drive.
+		// The next instance needs its name. All data is on the drive.
 		if err := r.c.call(ctx, http.MethodDelete, path("vms", vm.GetId()), nil, nil); err != nil && !errors.Is(err, domain.ErrNotFound) {
 			return fmt.Errorf("remove the instance: %w", err)
 		}

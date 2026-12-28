@@ -58,19 +58,19 @@ func (j Jobs) Observe(ctx context.Context, id domain.JobRunID) (domain.JobObserv
 }
 
 // Start implements domain.JobRuntime.
-func (j Jobs) Start(ctx context.Context, r domain.JobRun, image string, files []domain.ResolvedFile) error {
-	if err := j.c.checkNetwork(ctx, r.Network); err != nil {
+func (j Jobs) Start(ctx context.Context, r domain.JobRun, with domain.JobStart) error {
+	if err := j.c.CheckNetwork(ctx, with.Network); err != nil {
 		return err
 	}
-	secrets := secretFiles(files)
+	secrets := secretFiles(with.Files)
 	id := string(r.ID)
 	var made nexusv1.CreateVmResponse
 	err := j.c.call(ctx, http.MethodPost, "/v1/keyed/vms", &nexusv1.CreateVmRequest{
 		Name:                 name("sp-job", id),
-		Labels:               map[string]string{labelKey: id},
+		Labels:               map[string]string{labelKey: id, labelNetwork: with.Network.Name},
 		ProjectId:            r.ProjectID,
-		Image:                image,
-		NetworkId:            r.Network,
+		Image:                with.Image,
+		NetworkId:            with.Network.ID,
 		Cores:                r.Spec.Resources.Cores,
 		MemoryMib:            r.Spec.Resources.MemoryMiB,
 		MaxDurationSec:       r.Spec.MaxDurationSec + overtimeSec,
@@ -78,7 +78,7 @@ func (j Jobs) Start(ctx context.Context, r domain.JobRun, image string, files []
 		StopGraceSec:         jobStopGraceSec,
 		RestartPolicy:        "none",
 		SecretFilesOnRestart: "drop",
-		Env:                  environment(r.Spec.Env, nil, r.Database),
+		Env:                  r.Spec.Env,
 		SecretFiles:          secrets,
 		IdempotencyKey:       "job:" + id,
 	}, &made)
@@ -96,6 +96,13 @@ func (j Jobs) Start(ctx context.Context, r domain.JobRun, image string, files []
 	}
 	if seen.Phase != domain.JobNeverStarted {
 		return nil
+	}
+	if err := checkPlace(made.GetVm(), with.Network); err != nil {
+		return err
+	}
+	// Not part of the create: when that is repeated the database may be elsewhere.
+	if err := j.c.SetEnv(ctx, made.GetVm().GetId(), with.Env); err != nil {
+		return fmt.Errorf("tell it the addresses: %w", err)
 	}
 	if err := j.c.call(ctx, http.MethodPost, path("vms", made.GetVm().GetId(), "start"),
 		&nexusv1.StartVmRequest{SecretFiles: secrets, SecretFilesOnRestart: "drop"}, nil); err != nil {

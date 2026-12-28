@@ -208,6 +208,8 @@ func short(parts ...any) string {
 
 func networkName(id domain.InstallationID) string { return "starport-" + short(id) }
 
+func restoreNetworkName(id domain.InstallationID) string { return networkName(id) + "-restore" }
+
 func unitName(id domain.InstallationID, generation int64, component string) string {
 	return strings.TrimRight(fmt.Sprintf("starport-%s-%.40s", short(id, generation, component), component), "-")
 }
@@ -255,10 +257,20 @@ func (r *rollout) stage(ctx context.Context, c domain.Component) (unit, error) {
 	return unit{u, c, seen}, r.save(ctx, &u, seen)
 }
 
-// runUnit starts one component, and fails with ErrNotReady until it works.
-func (r *rollout) runUnit(ctx context.Context, u unit) error {
-	if u.StartedAt.IsZero() || u.seen.SecretsMissing {
-		if err := r.start(ctx, r.enrollment, u.Unit, u.seen, u.c, func() error { return r.fence(ctx) }); err != nil {
+// runUnit starts one component with env, and fails with ErrNotReady until it works.
+func (r *rollout) runUnit(ctx context.Context, u unit, env map[string]string) error {
+	outdated, err := outdated(u.seen, env)
+	if err != nil {
+		return err
+	}
+	if u.StartedAt.IsZero() || u.seen.SecretsMissing || outdated {
+		wanted := func() error {
+			if err := r.compute.CheckNetwork(ctx, r.network); err != nil {
+				return err
+			}
+			return r.fence(ctx)
+		}
+		if err := r.start(ctx, r.enrollment, u.Unit, u.seen, u.c, env, wanted); err != nil {
 			return err
 		}
 		return domain.ErrNotReady
@@ -284,12 +296,8 @@ func (r *rollout) create(ctx context.Context, u domain.Unit, c domain.Component)
 	if err := r.fence(ctx); err != nil {
 		return domain.Resource{}, err
 	}
-	peers := map[string]string{}
-	for _, p := range r.target.Release.Components {
-		peers[p.Name] = unitName(r.i.ID, u.Generation, p.Name)
-	}
 	return r.compute.Create(ctx, domain.Workload{Name: u.Name, Key: key, InstallationID: r.i.ID, Generation: u.Generation,
-		ProjectID: r.i.ProjectID, NetworkID: r.network.ID, Image: ref, Component: c, Peers: peers, Database: r.database})
+		ProjectID: r.i.ProjectID, Network: r.network, Image: ref, Component: c})
 }
 
 func (d *Deployer) save(ctx context.Context, u *domain.Unit, r domain.Resource) error {
@@ -297,13 +305,62 @@ func (d *Deployer) save(ctx context.Context, u *domain.Unit, r domain.Resource) 
 	return d.store.SaveUnit(ctx, *u)
 }
 
-// start starts a unit with its secrets, which only this start gets to see. One that
-// runs without them is stopped first. wanted is asked last, right before the change.
-func (d *Deployer) start(ctx context.Context, e domain.Enrollment, u domain.Unit, r domain.Resource, c domain.Component, wanted func() error) error {
+// addresses returns the variables that tell the units of one generation of i where
+// they and the database are. seen has all of those units by component. It fails if any
+// address is missing, since nothing finds the others by name.
+func (d *Deployer) addresses(ctx context.Context, i domain.Installation, e domain.Enrollment, seen map[string]domain.Resource) (map[string]string, error) {
+	on := domain.Network{Name: networkName(i.ID), CIDR: e.NetworkCIDR}
+	a := domain.Addresses{Components: map[string]string{}}
+	for component, r := range seen {
+		host, err := on.Host(r.IP)
+		if err != nil {
+			return nil, fmt.Errorf("address of component %s: %w", component, err)
+		}
+		a.Components[component] = host
+	}
+	db, err := d.store.Database(ctx, i.ID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return a.Env(), nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if d.worker == nil {
+		return nil, fmt.Errorf("the database has no address: %w", domain.ErrUnavailable)
+	}
+	a.Database = &db
+	a.DatabaseHost, err = d.worker.host(ctx, db, networkOf(db, e))
+	return a.Env(), err
+}
+
+// outdated reports whether r was told something else than env, such as the address
+// of an instance of the database that was replaced. It fails if r runs and that
+// can't be known.
+func outdated(r domain.Resource, env map[string]string) (bool, error) {
+	known, differs := false, false
+	for k, v := range env {
+		have, ok := r.Env[k]
+		known = known || ok
+		differs = differs || have != v
+	}
+	if r.Running && differs && !known {
+		return false, fmt.Errorf("the runtime doesn't say what VM %s was told: %w", r.ID, domain.ErrUnavailable)
+	}
+	return differs, nil
+}
+
+// start starts a unit with env and its secrets, which only this start gets to see. One
+// that runs without them is stopped first. wanted is asked last, right before the
+// change.
+func (d *Deployer) start(ctx context.Context, e domain.Enrollment, u domain.Unit, r domain.Resource, c domain.Component, env map[string]string, wanted func() error) error {
 	if r.Draining {
 		return domain.ErrNotReady
 	}
-	if r.Running && !r.SecretsMissing {
+	outdated, err := outdated(r, env)
+	if err != nil {
+		return err
+	}
+	if r.Running && !r.SecretsMissing && !outdated {
 		// It was started, but we were stopped before recording it.
 		u.StartedAt = d.now()
 		return d.store.SaveUnit(ctx, u)
@@ -327,7 +384,9 @@ func (d *Deployer) start(ctx context.Context, e domain.Enrollment, u domain.Unit
 	if err := wanted(); err != nil {
 		return err
 	}
-	if r.Running {
+	// The runtime may be about to restart one that ended by itself. Only a stop keeps
+	// it from running on with the env of before.
+	if r.Running || outdated && r.Health == domain.UnitStopped {
 		// It is as if it had never been started, so that it is once it has stopped.
 		u.StartedAt = time.Time{}
 		if err := d.store.SaveUnit(ctx, u); err != nil {
@@ -336,7 +395,14 @@ func (d *Deployer) start(ctx context.Context, e domain.Enrollment, u domain.Unit
 		if err := d.compute.Stop(ctx, r.ID, c.DrainSec); err != nil {
 			return err
 		}
-		return domain.ErrNotReady
+		if r.Running {
+			return domain.ErrNotReady
+		}
+	}
+	if outdated {
+		if err := d.compute.SetEnv(ctx, r.ID, env); err != nil {
+			return fmt.Errorf("tell it the addresses: %w", err)
+		}
 	}
 	if err := d.compute.Start(ctx, r.ID, files); err != nil {
 		return fmt.Errorf("start: %w", err)
@@ -447,14 +513,8 @@ func (d *Deployer) Maintain(ctx context.Context, id domain.InstallationID) error
 		errs = append(errs, ignore(d.removeUnits(ctx, id, func(u domain.Unit) bool { return !serves(u) }), domain.ErrNotReady))
 	}
 	units, err := d.store.Units(ctx, id)
-	errs = append(errs, err)
-	for _, u := range units {
-		if serves(u) {
-			if err := d.watch(ctx, i, u, settled); err != nil {
-				errs = append(errs, fmt.Errorf("component %s: %w", u.Component, err))
-			}
-		}
-	}
+	units = slices.DeleteFunc(units, func(u domain.Unit) bool { return !serves(u) })
+	errs = append(errs, err, d.watch(ctx, i, units, settled))
 	errs = append(errs, d.settleDatabase(ctx, i, active), d.settlePins(ctx, i, active, settled))
 	return ignore(errors.Join(errs...), domain.ErrStale)
 }
@@ -483,32 +543,68 @@ func (d *Deployer) settled(ctx context.Context, i domain.Installation) error {
 	return err
 }
 
-// watch records how an active unit is. If it lost its secrets it gets the same
-// versions again, as long as they are allowed and the unit is wanted.
-func (d *Deployer) watch(ctx context.Context, i domain.Installation, u domain.Unit, settled func() error) error {
-	r, err := d.compute.Find(ctx, u)
-	if err != nil {
-		u.Health = domain.UnitUnknown
-		if errors.Is(err, domain.ErrNotFound) {
-			u.Health = domain.UnitStopped
+// watch records how the active units are. One that lost its secrets gets the same
+// versions again, and one that was told an address that has changed gets the present
+// one, as long as that is allowed and the unit is wanted.
+func (d *Deployer) watch(ctx context.Context, i domain.Installation, units []domain.Unit, settled func() error) error {
+	var errs []error
+	seen := map[string]domain.Resource{}
+	for n := range units {
+		u := &units[n]
+		r, err := d.compute.Find(ctx, *u)
+		if err != nil {
+			u.Health = domain.UnitUnknown
+			if errors.Is(err, domain.ErrNotFound) {
+				u.Health = domain.UnitStopped
+			}
+			err = errors.Join(err, d.store.SaveUnit(ctx, *u))
+		} else {
+			seen[u.Component] = r
+			err = d.save(ctx, u, r)
 		}
-		return errors.Join(err, d.store.SaveUnit(ctx, u))
+		if err != nil {
+			errs = append(errs, fmt.Errorf("component %s: %w", u.Component, err))
+		}
 	}
-	if err := d.save(ctx, &u, r); err != nil {
-		return err
-	}
-	if (!r.SecretsMissing && !u.StartedAt.IsZero()) || !i.Wants(u, false) {
-		return nil
+	if len(errs) > 0 || len(units) == 0 {
+		return errors.Join(errs...) // without all addresses none is started
 	}
 	e, err := enrolled(ctx, d.store, i)
 	if err != nil {
 		return err
 	}
+	env, err := d.addresses(ctx, i, e, seen)
+	if err != nil {
+		return ignore(err, domain.ErrNotReady)
+	}
+	wanted := func() error {
+		if err := d.compute.CheckNetwork(ctx, domain.Network{ID: i.Observed.ResourceID, Name: networkName(i.ID), CIDR: e.NetworkCIDR}); err != nil {
+			return err
+		}
+		return settled()
+	}
+	for _, u := range units {
+		if err := d.revive(ctx, i, e, u, seen[u.Component], env, wanted); err != nil {
+			errs = append(errs, fmt.Errorf("component %s: %w", u.Component, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// revive starts u again if it lacks its secrets or what env says.
+func (d *Deployer) revive(ctx context.Context, i domain.Installation, e domain.Enrollment, u domain.Unit, r domain.Resource, env map[string]string, wanted func() error) error {
+	outdated, err := outdated(r, env)
+	if err != nil {
+		return err
+	}
+	if !r.SecretsMissing && !u.StartedAt.IsZero() && !outdated || !i.Wants(u, false) {
+		return nil
+	}
 	c, err := d.component(ctx, u)
 	if err != nil {
 		return err
 	}
-	return ignore(d.start(ctx, e, u, r, c, settled), domain.ErrNotReady)
+	return ignore(d.start(ctx, e, u, r, c, env, wanted), domain.ErrNotReady)
 }
 
 // settlePins makes the pins fit the active revision, also after a failed rollout,

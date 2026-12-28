@@ -21,14 +21,17 @@ import (
 )
 
 type dbVM struct {
-	id      string
-	body    obj // as it was asked for
-	labels  map[string]any
-	state   string
-	started int
-	exit    obj // what is said of its end
-	secrets []any
-	server  *server // with real PostgreSQL
+	id, ip    string
+	body      obj // as it was asked for
+	env       obj // for the next start
+	told      obj // what the run got
+	labels    map[string]any
+	endpoints []obj // that nobody asked for
+	state     string
+	started   int
+	exit      obj // what is said of its end
+	secrets   []any
+	server    *server // with real PostgreSQL
 }
 
 type fakeDrive struct {
@@ -50,6 +53,9 @@ type dbNexus struct {
 	snapshots map[string]*fakeSnapshot
 	keys      map[string]string // idempotency key to the name of a VM or drive
 	networks  map[string]obj
+	foreign   []obj               // VMs that others made
+	network   func(id string) obj // finds those that aren't in networks
+	publishes bool                // gives each VM a port on the host
 	changes   int
 	loseAt    int // the answer to this change is lost
 	down      bool
@@ -61,11 +67,7 @@ type dbNexus struct {
 
 func startNexus(t *testing.T) (*dbNexus, string) {
 	n := &dbNexus{t: t, vms: map[string]*dbVM{}, drives: map[string]*fakeDrive{}, snapshots: map[string]*fakeSnapshot{},
-		keys: map[string]string{}, networks: map[string]obj{
-			"net_app":        {"id": "net_app", "isolation": "vpc"},
-			"net_quarantine": {"id": "net_quarantine", "isolation": "strict"},
-			"net_open":       {"id": "net_open", "isolation": "none"},
-		}}
+		keys: map[string]string{}, networks: map[string]obj{}, network: func(string) obj { return nil }}
 	s := httptest.NewServer(n)
 	t.Cleanup(func() {
 		s.Close()
@@ -97,7 +99,7 @@ func (n *dbNexus) drive(ref string) *fakeDrive {
 }
 
 func (v *dbVM) json() obj {
-	out := obj{"id": v.id, "name": v.body["name"], "state": v.state, "labels": v.labels, "project_id": v.body["project_id"]}
+	out := obj{"id": v.id, "name": v.body["name"], "state": v.state, "labels": v.labels, "ip": v.ip, "env": v.env, "network_id": v.body["network_id"], "endpoints": v.endpoints, "project_id": v.body["project_id"]}
 	if v.started > 0 {
 		out["started_at"] = "2026-01-01T00:00:00Z"
 	}
@@ -170,7 +172,15 @@ func (n *dbNexus) answer(r *http.Request, parts []string, in obj) (int, any) {
 					n.t.Errorf("a VM asks for %s", field)
 				}
 			}
-			n.vms[name] = &dbVM{id: n.id("vm_"), body: in, labels: in["labels"].(obj), state: "created"}
+			on := n.networks[in["network_id"].(string)]
+			if on == nil {
+				on = n.network(in["network_id"].(string))
+			}
+			vm := &dbVM{id: n.id("vm_"), body: in, labels: in["labels"].(obj), state: "created", env: patched(in["env"], nil), ip: address(on, n.n)}
+			if n.publishes {
+				vm.endpoints = []obj{{"name": "pg", "port": 5432, "protocol": "tcp"}}
+			}
+			n.vms[name] = vm
 			n.keys[key] = name
 		} else {
 			n.drives[name] = &fakeDrive{id: n.id("drv_"), name: name, dir: n.dir()}
@@ -180,7 +190,10 @@ func (n *dbNexus) answer(r *http.Request, parts []string, in obj) (int, any) {
 			return 201, obj{"vm": n.vms[name].json(), "revision": "1"}
 		}
 		return 201, obj{"drive": n.drives[name].json(), "revision": "1"}
-	case "GET vms", "DELETE vms", "POST vms/start", "POST vms/stop", "POST vms/exec":
+	case "GET vms", "DELETE vms", "PATCH vms/env", "POST vms/start", "POST vms/stop", "POST vms/exec":
+		if len(parts) == 1 {
+			return 200, n.list()
+		}
 		if vm := n.vm(parts[1]); vm != nil {
 			return n.answerVM(route, vm, in)
 		}
@@ -243,6 +256,14 @@ func (n *dbNexus) answer(r *http.Request, parts []string, in obj) (int, any) {
 	return refuse(404, "")
 }
 
+func (n *dbNexus) list() []obj {
+	list := append([]obj{}, n.foreign...)
+	for _, vm := range n.vms {
+		list = append(list, vm.json())
+	}
+	return list
+}
+
 func (s *fakeSnapshot) json() obj {
 	return obj{"id": s.id, "name": s.name, "drive_id": s.drive, "size_bytes": 20 << 30}
 }
@@ -264,12 +285,15 @@ func (n *dbNexus) answerVM(route string, vm *dbVM, in obj) (int, any) {
 		}
 		delete(n.vms, vm.body["name"].(string))
 		return 204, nil
+	case "PATCH vms/env":
+		vm.env = patched(vm.env, in)
 	case "POST vms/start":
 		if vm.state == "running" {
 			return refuse(409, "")
 		}
 		vm.state, vm.exit = "running", nil
 		vm.started++
+		vm.told = vm.env
 		vm.secrets, _ = in["secret_files"].([]any)
 		if d := n.driveOf(vm); d != nil && n.postgres != nil {
 			vm.server = n.postgres.start(n.t, d.dir, vm)
