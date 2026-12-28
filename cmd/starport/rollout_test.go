@@ -903,6 +903,32 @@ func TestLists(t *testing.T) {
 	})
 }
 
+// TestBackupsAreMadeOnASchedule and only those are removed again.
+func TestBackupsAreMadeOnASchedule(t *testing.T) {
+	t.Parallel()
+	dbtest.Each(t, func(t *testing.T, db string) {
+		c := newCloud(t, db)
+		r := full("a")
+		r["database"].(obj)["backup_policy"] = obj{"interval_hours": 24, "keep_count": 2}
+		c.install(r)
+		must(t, c.steady())
+		c.post("/database/backups", "mine", nil)
+		must(t, c.steady())
+		mine := c.api(200, "ann", "GET", c.path+"/operations", nil)["operations"].([]any)[0].(obj)["backup_id"]
+		for day := range 5 {
+			for range 5 {
+				c.clock = time.Now().Add(time.Duration(day+1) * 25 * time.Hour)
+				must(t, c.step())
+			}
+		}
+		list := c.api(200, "ann", "GET", c.path+"/database/backups", nil)["backups"].([]any)
+		if len(list) != 3 || list[2].(obj)["backup_id"] != mine {
+			t.Errorf("want two backups and %v: %v", mine, list)
+		}
+		c.expect("backups", "a")
+	})
+}
+
 func (c *cloud) refusedGet(status int, code, path string) {
 	c.Helper()
 	if e := c.api(status, "ann", "GET", path, nil); e["code"] != "STARPORT_ERROR_CODE_"+code {
