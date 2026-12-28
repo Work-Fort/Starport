@@ -164,6 +164,8 @@ func refuse(w http.ResponseWriter, err error) {
 		set(http.StatusForbidden, starportv1.StarportErrorCode_STARPORT_ERROR_CODE_PERMISSION_DENIED, "You or the installation may not do this.")
 	case errors.Is(err, domain.ErrIdempotencyMismatch):
 		set(http.StatusConflict, starportv1.StarportErrorCode_STARPORT_ERROR_CODE_IDEMPOTENCY_CONFLICT, "The idempotency_key was used for another request.")
+	case errors.Is(err, domain.ErrUninstalled):
+		set(http.StatusConflict, starportv1.StarportErrorCode_STARPORT_ERROR_CODE_INSTALLATION_UNINSTALLED, "The installation was uninstalled.")
 	case errors.As(err, &stale):
 		set(http.StatusConflict, starportv1.StarportErrorCode_STARPORT_ERROR_CODE_STALE_GENERATION, "The installation has changed. Read it again.")
 		out.CurrentGeneration = stale.Current

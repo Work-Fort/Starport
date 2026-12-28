@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Package nexus runs components as VMs on Nexus, which decides where. It asks for
-// no hardware of their own.
+// Package nexus runs components, databases and one-shot jobs as VMs on Nexus, which
+// decides where. It asks for no hardware of their own.
 package nexus
 
 import (
@@ -88,26 +88,54 @@ func (e *refusal) Unwrap() error {
 	return domain.ErrUnavailable
 }
 
+func isCode(err error, code commonv1.ProvisioningErrorCode) bool {
+	var r *refusal
+	return errors.As(err, &r) && r.code == code
+}
+
+// within returns a client that waits as long as limit for an answer.
+func (c *Client) within(limit time.Duration) *Client {
+	h := *c.http
+	h.Timeout = limit
+	return &Client{settings: c.settings, credentials: c.credentials, http: &h}
+}
+
 // call sends in, which may be nil, and reads the answer into out, which may be nil.
 func (c *Client) call(ctx context.Context, method, path string, in, out proto.Message) error {
+	answer, err := c.send(ctx, method, path, in)
+	if err != nil || out == nil {
+		return err
+	}
+	return decode(answer, out)
+}
+
+func decode(answer []byte, out proto.Message) error {
+	if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(answer, out); err != nil {
+		return fmt.Errorf("nexus: %w: the answer can't be read", domain.ErrUnavailable)
+	}
+	return nil
+}
+
+// send sends in, which may be nil, and returns the body of the answer.
+func (c *Client) send(ctx context.Context, method, path string, in proto.Message) ([]byte, error) {
 	settings, err := c.settings.Settings(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	secret, err := c.credentials.Credential(ctx, settings.NexusCredential)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var raw []byte
 	defer func() { clear(raw) }() // it may have secrets
 	if in != nil {
 		if raw, err = (protojson.MarshalOptions{UseProtoNames: true}).Marshal(in); err != nil {
-			return errors.New("nexus: the request can't be written") // the cause may quote it
+			return nil, errors.New("nexus: the request can't be written") // the cause may quote it
 		}
 	}
 	req, err := http.NewRequestWithContext(ctx, method, strings.TrimSuffix(settings.NexusURL, "/")+path, bytes.NewReader(raw))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+string(secret.Bytes()))
 	if in != nil {
@@ -115,27 +143,26 @@ func (c *Client) call(ctx context.Context, method, path string, in, out proto.Me
 	}
 	res, err := c.http.Do(req)
 	if err != nil {
-		return fmt.Errorf("nexus: %w: %w", domain.ErrUnavailable, err)
+		return nil, fmt.Errorf("nexus: %w: %w", domain.ErrUnavailable, err)
 	}
 	defer res.Body.Close() //nolint:errcheck // only read from
 	answer, err := io.ReadAll(io.LimitReader(res.Body, maxBody))
 	if err != nil {
-		return fmt.Errorf("nexus: %w: %w", domain.ErrUnavailable, err)
+		return nil, fmt.Errorf("nexus: %w: %w", domain.ErrUnavailable, err)
 	}
 	if res.StatusCode/100 != 2 {
 		var e struct {
 			Code string `json:"code"`
 		}
 		_ = json.Unmarshal(answer, &e) // the status says enough
-		return &refusal{res.StatusCode, commonv1.ProvisioningErrorCode(commonv1.ProvisioningErrorCode_value[e.Code])}
+		return nil, &refusal{res.StatusCode, commonv1.ProvisioningErrorCode(commonv1.ProvisioningErrorCode_value[e.Code])}
 	}
-	if out == nil {
-		return nil
-	}
-	if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(answer, out); err != nil {
-		return fmt.Errorf("nexus: %w: the answer can't be read", domain.ErrUnavailable)
-	}
-	return nil
+	return answer, nil
+}
+
+// private reports whether nothing outside of the network can reach into it.
+func private(n *nexusv1.VirtualNetwork) bool {
+	return !n.GetVpnExpose() && (n.GetIsolation() == "vpc" || n.GetIsolation() == "strict")
 }
 
 // EnsureNetwork implements domain.Compute.
@@ -153,8 +180,7 @@ func (c *Client) EnsureNetwork(ctx context.Context, n domain.Network) (domain.Ne
 	if err != nil {
 		return domain.Network{}, err
 	}
-	if found.GetId() == "" || found.GetName() != n.Name || found.GetCidr() != n.CIDR || found.GetVpnExpose() ||
-		(found.GetIsolation() != "vpc" && found.GetIsolation() != "strict") {
+	if found.GetId() == "" || found.GetName() != n.Name || found.GetCidr() != n.CIDR || !private(&found) {
 		return domain.Network{}, fmt.Errorf("network %s isn't as private as it has to be: %w", n.Name, domain.ErrConflict)
 	}
 	return domain.Network{ID: found.GetId(), Name: found.GetName(), CIDR: found.GetCidr()}, nil
@@ -252,13 +278,22 @@ func again(err error) error {
 
 func vmPath(id, action string) string { return "/v1/vms/" + url.PathEscape(id) + action }
 
-// Start implements domain.Compute.
-func (c *Client) Start(ctx context.Context, id string, files []domain.ResolvedFile) error {
-	req := &nexusv1.StartVmRequest{}
+// secretFiles returns files for one start.
+func secretFiles(files []domain.ResolvedFile) []*nexusv1.VmSecretFile {
+	out := make([]*nexusv1.VmSecretFile, 0, len(files))
 	for _, f := range files {
-		req.SecretFiles = append(req.SecretFiles, &nexusv1.VmSecretFile{Name: f.Filename,
+		if f.Mode == 0 {
+			f.Mode = 0o400
+		}
+		out = append(out, &nexusv1.VmSecretFile{Name: f.Filename,
 			ContentB64: base64.StdEncoding.EncodeToString(f.Content.Bytes()), Mode: f.Mode, Uid: f.UID, Gid: f.GID})
 	}
+	return out
+}
+
+// Start implements domain.Compute.
+func (c *Client) Start(ctx context.Context, id string, files []domain.ResolvedFile) error {
+	req := &nexusv1.StartVmRequest{SecretFiles: secretFiles(files)}
 	if len(files) > 0 {
 		req.SecretFilesOnRestart = "keep" // for restarts while Nexus still has them
 	}

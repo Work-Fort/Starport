@@ -31,6 +31,10 @@ var (
 		starportv1.OperationKind_OPERATION_KIND_ROLLOUT: domain.OperationRollout,
 		starportv1.OperationKind_OPERATION_KIND_STOP:    domain.OperationStop,
 		starportv1.OperationKind_OPERATION_KIND_START:   domain.OperationStart,
+
+		starportv1.OperationKind_OPERATION_KIND_UNINSTALL:             domain.OperationUninstall,
+		starportv1.OperationKind_OPERATION_KIND_DB_RESTORE:            domain.OperationRestore,
+		starportv1.OperationKind_OPERATION_KIND_DB_ROTATE_CREDENTIALS: domain.OperationRotate,
 	}
 	states = map[domain.OperationStatus]starportv1.OperationState{
 		domain.OperationPending:    starportv1.OperationState_OPERATION_STATE_PENDING,
@@ -52,6 +56,7 @@ var (
 		domain.SubjectComponent: starportv1.ImagePinSubject_IMAGE_PIN_SUBJECT_COMPONENT,
 		domain.SubjectDatabase:  starportv1.ImagePinSubject_IMAGE_PIN_SUBJECT_DATABASE,
 		domain.SubjectJob:       starportv1.ImagePinSubject_IMAGE_PIN_SUBJECT_JOB,
+		domain.SubjectAdHocJob:  starportv1.ImagePinSubject_IMAGE_PIN_SUBJECT_JOB,
 	}
 	// failures say why an operation is blocked or failed, in general terms.
 	failures = map[domain.FailureCode]*starportv1.StarportError{
@@ -65,6 +70,14 @@ var (
 			Message: "A secret version can't be resolved."},
 		domain.FailureInvalid: {Code: starportv1.StarportErrorCode_STARPORT_ERROR_CODE_INVALID_ARGUMENT,
 			Message: "An image isn't there, or Factory or Nexus doesn't accept the release."},
+		domain.FailureSingleWriter: {Code: starportv1.StarportErrorCode_STARPORT_ERROR_CODE_SINGLE_WRITER_CONFLICT,
+			Message: "Another instance may still write to the database's drive."},
+		domain.FailureOutcomeUnknown: {Code: starportv1.StarportErrorCode_STARPORT_ERROR_CODE_MIGRATION_OUTCOME_UNKNOWN,
+			Message: "It isn't known yet whether the migration succeeded."},
+		domain.FailureNotAutomatic: {Code: starportv1.StarportErrorCode_STARPORT_ERROR_CODE_MIGRATION_NOT_AUTOMATIC,
+			Message: "Starport doesn't run such a migration or upgrade."},
+		domain.FailureJob: {Code: starportv1.StarportErrorCode_STARPORT_ERROR_CODE_JOB_FAILED,
+			Message: "The job failed."},
 		domain.FailureInternal: {Code: starportv1.StarportErrorCode_STARPORT_ERROR_CODE_INTERNAL, Message: "Internal error."},
 	}
 )
@@ -192,6 +205,10 @@ func toDesired(d domain.DesiredState) starportv1.InstallationDesiredState {
 func lifecycle(s app.Status) starportv1.InstallationLifecycleState {
 	i := s.Installation
 	switch {
+	case !i.UninstalledAt.IsZero():
+		return starportv1.InstallationLifecycleState_INSTALLATION_LIFECYCLE_STATE_UNINSTALLED
+	case i.UninstallRequested:
+		return starportv1.InstallationLifecycleState_INSTALLATION_LIFECYCLE_STATE_UNINSTALLING
 	case s.Open != nil && s.Open.Kind == domain.OperationStop:
 		return starportv1.InstallationLifecycleState_INSTALLATION_LIFECYCLE_STATE_STOPPING
 	case i.Observed.State == domain.DesiredRunning:
@@ -209,7 +226,7 @@ func toInstallation(s app.Status) *starportv1.Installation {
 	out := &starportv1.Installation{InstallationId: string(i.ID), ProjectId: i.ProjectID, Slug: i.Slug, DisplayName: i.DisplayName,
 		LifecycleState: lifecycle(s), DesiredState: toDesired(i.Desired), Generation: i.Generation, ActiveRevisionId: string(i.ActiveRevision),
 		LastHealthyRevisionId: string(i.ActiveRevision), NetworkRef: i.Observed.ResourceID,
-		CreatedAt: toTime(i.CreatedAt), UpdatedAt: toTime(i.UpdatedAt), CreatedBy: toActor(i.CreatedBy), UpdatedBy: toActor(i.UpdatedBy)}
+		CreatedAt: toTime(i.CreatedAt), UpdatedAt: toTime(i.UpdatedAt), UninstalledAt: toTime(i.UninstalledAt), CreatedBy: toActor(i.CreatedBy), UpdatedBy: toActor(i.UpdatedBy)}
 	if s.Open != nil && s.Open.Revision != i.ActiveRevision {
 		out.PendingRevisionId = string(s.Open.Revision)
 	}

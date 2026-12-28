@@ -16,17 +16,22 @@ import (
 // Permission is what a grant allows.
 type Permission string
 
-// The permissions. Admin includes write, and write includes read.
+// The permissions. Admin includes write, and write includes read. None of them
+// includes PermissionRunJob, and it includes none.
 const (
-	PermissionRead  Permission = "starport:read"
-	PermissionWrite Permission = "starport:write"
-	PermissionAdmin Permission = "starport:admin"
+	PermissionRead   Permission = "starport:read"
+	PermissionWrite  Permission = "starport:write"
+	PermissionAdmin  Permission = "starport:admin"
+	PermissionRunJob Permission = "starport:run_job"
 )
 
 var ranks = []Permission{PermissionRead, PermissionWrite, PermissionAdmin}
 
 // Includes reports whether p allows what other does.
 func (p Permission) Includes(other Permission) bool {
+	if p == PermissionRunJob {
+		return other == PermissionRunJob
+	}
 	have, want := slices.Index(ranks, p), slices.Index(ranks, other)
 	return have >= 0 && want >= 0 && have >= want
 }
@@ -121,7 +126,7 @@ func (o Operator) Check() error {
 		}
 	}
 	for i, g := range o.Grants {
-		if g.Principal == "" || g.ProjectID == "" || !slices.Contains(ranks, g.Permission) {
+		if g.Principal == "" || g.ProjectID == "" || (g.Permission != PermissionRunJob && !slices.Contains(ranks, g.Permission)) {
 			return invalid(fmt.Sprintf("grants[%d]", i), "want a principal, a project_id and a known permission")
 		}
 	}

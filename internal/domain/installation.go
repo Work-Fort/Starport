@@ -3,6 +3,7 @@
 package domain
 
 import (
+	"errors"
 	"fmt"
 	"time"
 )
@@ -29,7 +30,7 @@ const (
 type Installation struct {
 	ID          InstallationID
 	ProjectID   string
-	Slug        string // unique in the project
+	Slug        string // unique in the project until it is uninstalled
 	DisplayName string
 	// EnrollmentID is what the operator allows the installation. It is bound when
 	// the installation is created and never changes.
@@ -41,7 +42,12 @@ type Installation struct {
 	ActiveRevision RevisionID
 	// Observed is the last state that was reached. It is behind while its
 	// Generation is lower than the installation's, also after a failed rollout.
-	Observed  Observation
+	Observed Observation
+	// UninstallRequested never becomes false again. UninstalledAt is zero until
+	// that is done.
+	UninstallRequested bool
+	UninstalledAt      time.Time
+
 	CreatedAt time.Time
 	UpdatedAt time.Time
 	CreatedBy Principal
@@ -73,6 +79,16 @@ const (
 	OperationRollout OperationKind = "rollout"
 	OperationStop    OperationKind = "stop"
 	OperationStart   OperationKind = "start"
+	// OperationUninstall stops everything for good. The database is kept.
+	OperationUninstall OperationKind = "uninstall"
+	OperationRollback  OperationKind = "rollback"
+
+	// These are the kinds of a Task. A restore or rotation also has an Operation,
+	// which brings the components to the new generation after it.
+	OperationBackup  OperationKind = "db_backup"
+	OperationRestore OperationKind = "db_restore"
+	OperationRotate  OperationKind = "db_rotate_credentials"
+	OperationJob     OperationKind = "run_one_shot_job"
 )
 
 // OperationStatus says how far an operation is.
@@ -104,7 +120,32 @@ const (
 	FailureSecretsMissing FailureCode = "secrets_missing"
 	FailureInvalid        FailureCode = "invalid"
 	FailureInternal       FailureCode = "internal"
+	FailureSingleWriter   FailureCode = "single_writer_conflict"
+	FailureOutcomeUnknown FailureCode = "migration_outcome_unknown"
+	FailureNotAutomatic   FailureCode = "migration_not_automatic"
+	FailureJob            FailureCode = "job_failed"
 )
+
+// FailureOf returns the code for err. What it doesn't know is FailureInternal.
+func FailureOf(err error) FailureCode {
+	for _, c := range []struct {
+		err  error
+		code FailureCode
+	}{
+		{ErrPermissionDenied, FailureDenied},
+		{ErrSingleWriter, FailureSingleWriter},
+		{ErrOutcomeUnknown, FailureOutcomeUnknown},
+		{ErrSecretsMissing, FailureSecretsMissing},
+		{ErrJobFailed, FailureJob},
+		{ErrNotAutomatic, FailureNotAutomatic},
+		{ErrUnavailable, FailureUnavailable},
+	} {
+		if errors.Is(err, c.err) {
+			return c.code
+		}
+	}
+	return FailureInternal
+}
 
 // Operation is the durable intent to bring an installation to one generation.
 type Operation struct {
@@ -114,7 +155,7 @@ type Operation struct {
 	Kind           OperationKind
 	Generation     int64
 	Desired        DesiredState
-	Revision       RevisionID // empty for a stop
+	Revision       RevisionID // empty for a stop or uninstall
 	IdempotencyKey string
 	Status         OperationStatus
 	Failure        FailureCode
@@ -165,7 +206,7 @@ func (c Change) Check() error {
 		if c.DisplayName == "" || len(c.DisplayName) > 200 {
 			return invalid("display_name", "want 1 to 200 characters")
 		}
-	case OperationRollout, OperationStop, OperationStart:
+	case OperationRollout, OperationStop, OperationStart, OperationUninstall:
 	default:
 		return fmt.Errorf("operation kind %q is %w", c.Kind, ErrInvalid)
 	}

@@ -5,6 +5,7 @@ package domain
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -63,6 +64,31 @@ type SecretFile struct {
 	Mode     uint32 `json:"mode"`
 	UID      uint32 `json:"uid"`
 	GID      uint32 `json:"gid"`
+}
+
+// SecretVersion names one immutable version of a secret.
+type SecretVersion struct {
+	Ref     string `json:"ref_id"`
+	Version string `json:"version"`
+}
+
+// Secret returns the version that is in the file.
+func (f SecretFile) Secret() SecretVersion { return SecretVersion{f.Ref, f.Version} }
+
+// Resources is what a database or a job gets.
+type Resources struct {
+	Cores     int32 `json:"cores"`
+	MemoryMiB int32 `json:"memory_mib"`
+}
+
+func (r Resources) check(field string) error {
+	if r.Cores < 1 {
+		return invalid(field+".cores", "want more than 0")
+	}
+	if r.MemoryMiB < 1 {
+		return invalid(field+".memory_mib", "want more than 0")
+	}
+	return nil
 }
 
 // Role says what a component does.
@@ -185,6 +211,21 @@ func (r Release) WithDefaults() Release {
 	return r
 }
 
+// WithSecret returns the release with each file of the secret on this version.
+func (r Release) WithSecret(s SecretVersion) Release {
+	r.Components = slices.Clone(r.Components)
+	for i := range r.Components {
+		files := slices.Clone(r.Components[i].SecretFiles)
+		for j := range files {
+			if files[j].Ref == s.Ref {
+				files[j].Version = s.Version
+			}
+		}
+		r.Components[i].SecretFiles = files
+	}
+	return r
+}
+
 // Check checks a release as it is in a request.
 func (r Release) Check() error {
 	if len(r.Components) == 0 || len(r.Components) > maxComponents {
@@ -229,11 +270,8 @@ func (c Component) check(field string) error {
 	if err := c.Image.Check(field + ".image"); err != nil {
 		return err
 	}
-	if c.Cores < 1 {
-		return invalid(field+".resources.cores", "want more than 0")
-	}
-	if c.MemoryMiB < 1 {
-		return invalid(field+".resources.memory_mib", "want more than 0")
+	if err := (Resources{c.Cores, c.MemoryMiB}).check(field + ".resources"); err != nil {
+		return err
 	}
 	if c.DrainSec < 0 || c.DrainSec > maxSeconds {
 		return invalid(field+".drain_timeout_sec", "want 0 to %d", maxSeconds)
@@ -244,17 +282,24 @@ func (c Component) check(field string) error {
 	if err := c.checkReadiness(field + ".readiness"); err != nil {
 		return err
 	}
+	if err := checkEnv(c.Env, field+".env"); err != nil {
+		return err
+	}
+	return checkSecretFiles(c.SecretFiles, field)
+}
+
+func checkEnv(env map[string]string, field string) error {
 	size := 0
-	for name, value := range c.Env {
+	for name, value := range env {
 		if !envRE.MatchString(name) || strings.ContainsRune(value, 0) {
-			return invalid(field+".env", "%q isn't a variable", name)
+			return invalid(field, "%q isn't a variable", name)
 		}
 		size += len(name) + len(value)
 	}
 	if size > maxEnvBytes {
-		return invalid(field+".env", "want at most %d bytes", maxEnvBytes)
+		return invalid(field, "want at most %d bytes", maxEnvBytes)
 	}
-	return c.checkSecrets(field)
+	return nil
 }
 
 func (c Component) checkPorts(field string) error {
@@ -313,12 +358,13 @@ func (c Component) checkReadiness(field string) error {
 	return nil
 }
 
-func (c Component) checkSecrets(field string) error {
-	if len(c.SecretFiles) > maxSecretFiles {
+// checkSecretFiles checks the secret files of a component or job called field.
+func checkSecretFiles(files []SecretFile, field string) error {
+	if len(files) > maxSecretFiles {
 		return invalid(field+".secret_files", "want at most %d", maxSecretFiles)
 	}
 	names := map[string]bool{}
-	for i, f := range c.SecretFiles {
+	for i, f := range files {
 		at := fmt.Sprintf("%s.secret_files[%d]", field, i)
 		switch {
 		case !filenameRE.MatchString(f.Filename) || len(f.Filename) > maxSecretName:
