@@ -190,6 +190,8 @@ type fakeNexus struct {
 	sick     bool  // new runs don't become healthy
 	foreign  []obj // VMs that others made
 	noIP     bool  // new VMs get no address
+	// listen returns where the port of a new VM is, if it isn't only made up.
+	listen func(vm string) string
 }
 
 // address returns the address of the nth VM on the network n.
@@ -292,6 +294,9 @@ func (n *fakeNexus) handle(who, call string, r *http.Request, in obj) (int, any)
 			n.vms[name].ip = address(n.networks[strings.TrimPrefix(in["network_id"].(string), "net_")], n.made)
 		}
 		n.vms[name].host = fmt.Sprintf("10.0.1.7:%d", 30000+n.made)
+		if n.listen != nil {
+			n.vms[name].host = n.listen(n.vms[name].id)
+		}
 		return 201, obj{"vm": n.vms[name].view(), "revision": "1"}
 	}
 	if call == "GET /v1/vms" {

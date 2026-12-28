@@ -75,6 +75,10 @@ func (r *rollout) run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// The key has to be there when the component starts.
+	if err := r.prepareUpstream(ctx, units); err != nil {
+		return err
+	}
 	var waiting error
 	for _, u := range units {
 		err := r.runUnit(ctx, u, env)
@@ -97,14 +101,70 @@ func (r *rollout) allowed() error {
 		return err
 	}
 	for _, in := range release.Ingress {
-		if _, ok := r.enrollment.Slot(in.Slot); !ok {
+		slot, ok := r.enrollment.Slot(in.Slot)
+		if !ok {
 			return fmt.Errorf("ingress slot %s isn't approved: %w", in.Slot, domain.ErrPermissionDenied)
+		}
+		if err := r.upstream.allowed(slot); err != nil {
+			return err
+		}
+		if slot.ServerName != "" && !speaksHTTPS(release, in) {
+			return fmt.Errorf("ingress slot %s needs a front port with https: %w", in.Slot, domain.ErrInvalid)
 		}
 	}
 	if len(release.Ingress) > 0 && r.ingress == nil || release.Database != nil && r.worker == nil {
 		return fmt.Errorf("the release needs what this Starport doesn't run: %w", domain.ErrUnavailable)
 	}
 	return nil
+}
+
+func speaksHTTPS(r domain.Release, in domain.IngressIntent) bool {
+	return slices.ContainsFunc(r.Components, func(c domain.Component) bool {
+		p, ok := c.PortNamed(in.Port)
+		return c.Name == in.Component && ok && p.Protocol == domain.ProtocolHTTPS
+	})
+}
+
+// enrolls returns the slots that c needs a certificate for.
+func (r *rollout) enrolls(c domain.Component) (slots []domain.IngressSlot) {
+	for _, in := range r.target.Release.Ingress {
+		if slot, _ := r.enrollment.Slot(in.Slot); in.Component == c.Name && slot.Enrolls() {
+			slots = append(slots, slot)
+		}
+	}
+	return slots
+}
+
+// upstreamEnv tells c where its certificates are.
+func (r *rollout) upstreamEnv(c domain.Component) map[string]string {
+	var env map[string]string
+	for _, slot := range r.enrolls(c) {
+		if env == nil {
+			env = map[string]string{}
+		}
+		env[domain.UpstreamTLSEnv(slot.Name)] = domain.UpstreamTLSPath(slot.Name)
+	}
+	return env
+}
+
+// prepareUpstream waits until every VM that needs a certificate has one. A drive can only
+// be given to a VM that has never started, so later there is nothing left to do.
+func (r *rollout) prepareUpstream(ctx context.Context, units []unit) error {
+	var waiting error
+	for _, u := range units {
+		if !u.StartedAt.IsZero() || u.seen.Running {
+			continue
+		}
+		for _, slot := range r.enrolls(u.c) {
+			err := r.upstream.prepare(ctx, r.op.ID, u.Unit, u.seen, slot, func() error { return r.fence(ctx) })
+			if errors.Is(err, domain.ErrNotReady) {
+				waiting = err
+			} else if err != nil {
+				return fmt.Errorf("certificate of component %s: %w", u.c.Name, err)
+			}
+		}
+	}
+	return waiting
 }
 
 // ensureDatabase records what the release wants of the database, which the Worker
@@ -165,7 +225,7 @@ func (r *rollout) moveTraffic(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		to, err := r.targetOf(ctx, u, in)
+		to, err := r.targetOf(ctx, r.enrollment, u, in)
 		if err != nil {
 			return err
 		}
@@ -205,8 +265,13 @@ func (r *rollout) moveTraffic(ctx context.Context) error {
 	return nil
 }
 
-// targetOf returns where the port of an intent is reached, as Nexus says.
-func (d *Deployer) targetOf(ctx context.Context, u domain.Unit, in domain.IngressIntent) (domain.IngressTarget, error) {
+// targetOf returns where the port of an intent is reached, as Nexus says. A unit without
+// the certificate that its slot needs has no such place.
+func (d *Deployer) targetOf(ctx context.Context, e domain.Enrollment, u domain.Unit, in domain.IngressIntent) (domain.IngressTarget, error) {
+	slot, _ := e.Slot(in.Slot)
+	if err := d.upstream.ready(ctx, u, slot); err != nil {
+		return domain.IngressTarget{}, err
+	}
 	seen, err := d.compute.Find(ctx, u)
 	if err != nil {
 		return domain.IngressTarget{}, fmt.Errorf("component %s: %w", u.Component, err)
@@ -226,10 +291,17 @@ func (d *Deployer) guard(ctx context.Context, i domain.Installation, e domain.En
 		if _, ok := e.Slot(slot); ok {
 			err = errors.Join(err, d.ingress.Guard(ctx, i.ID, i.Generation, slot))
 		} else {
-			err = errors.Join(err, d.ingress.Withdraw(ctx, i.ID, i.Generation, slot))
+			err = errors.Join(err, d.leave(ctx, i, slot))
 		}
 	}
 	return err
+}
+
+// leave takes the traffic from a slot for good. Whether or not Pylon answers, what served
+// there gets no more certificates.
+func (d *Deployer) leave(ctx context.Context, i domain.Installation, slot string) error {
+	return errors.Join(d.upstream.retire(ctx, i.ID, func(e domain.UpstreamEnrollment) bool { return e.Slot == slot }),
+		d.ingress.Withdraw(ctx, i.ID, i.Generation, slot))
 }
 
 // inUse returns the slots that may lead to the installation.
@@ -246,7 +318,7 @@ func (d *Deployer) withdraw(ctx context.Context, i domain.Installation, keep []d
 	slots, err := d.inUse(ctx, i.ID)
 	for _, slot := range slots {
 		if !slices.ContainsFunc(keep, func(in domain.IngressIntent) bool { return in.Slot == slot }) {
-			err = errors.Join(err, d.ingress.Withdraw(ctx, i.ID, i.Generation, slot))
+			err = errors.Join(err, d.leave(ctx, i, slot))
 		}
 	}
 	return err
@@ -282,7 +354,7 @@ func (d *Deployer) settleIngress(ctx context.Context, i domain.Installation, act
 		var to domain.IngressTarget
 		u, err := d.unitOf(ctx, i.ID, i.Observed.Generation, i.ActiveRevision, in.Component)
 		if err == nil {
-			to, err = d.targetOf(ctx, u, in)
+			to, err = d.targetOf(ctx, e, u, in)
 		}
 		if err != nil {
 			// Without the address nothing can be moved, but drift is still found.

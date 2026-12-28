@@ -144,6 +144,7 @@ func FailureOf(err error) FailureCode {
 		{ErrNodeExposed, FailureUnavailable},
 		{ErrRouteMismatch, FailureRoute},
 		{ErrStartupTimeout, FailureNotReady},
+		{ErrUpstreamIdentity, FailureNotReady},
 	} {
 		if errors.Is(err, c.err) {
 			return c.code

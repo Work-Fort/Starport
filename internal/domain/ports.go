@@ -237,9 +237,11 @@ type SlotApprover interface {
 
 // Gateway is Pylon. Starport reads the operator's route and can't change it.
 type Gateway interface {
-	// Route and Endpoint fail with ErrNotFound if there is none, or it is hidden,
-	// and with ErrUnavailable if nothing is known.
-	Route(ctx context.Context, id string) (Route, error)
+	// Routes returns the route as each Pylon that serves it knows it. If some of them
+	// can't say, it returns those of the others with the error. It and Endpoint fail
+	// with ErrNotFound if there is none, or it is hidden, and with ErrUnavailable if
+	// nothing is known.
+	Routes(ctx context.Context, id string) ([]Route, error)
 	Endpoint(ctx context.Context, id string) (Endpoint, error)
 	// PointEndpoint makes the endpoint that was read as e lead to an address, and
 	// returns its new revision. If to is nil it leads nowhere. It fails with

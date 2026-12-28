@@ -28,6 +28,12 @@ curl http://127.0.0.1:17500/v1/health   # {"ok":true}
 | `mtls-cert`, `mtls-key` | | PEM files with the server certificate of that listener and its key |
 | `mtls-client-ca` | | PEM file with the certificate authorities of the callers; no others are trusted |
 | `mtls-san-suffix` | | domain of the callers' names, such as `agents.example` |
+| `upstream-ca-url` | | the step-ca that issues [certificates for apps](#certificates-for-apps); without it none are |
+| `upstream-ca-provisioner` | | the name of its X5C provisioner |
+| `upstream-ca-root` | | PEM file with the only roots trusted for that CA and for what it issues |
+| `upstream-ca-x5c-cert`, `upstream-ca-x5c-key` | | PEM files with the certificate that the provisioner knows Starport by, the leaf first, and its key, of mode `0400` or `0600` |
+| `upstream-ca-dns-suffix` | | domain of the names of apps, such as `apps.example` |
+| `upstream-tls-node-identities` | | the nodes that may ask for certificates: `<node ID>=<name>`, with the name of the node's client certificate; repeat it or separate them with commas |
 | `log-level` | `info` | `debug`, `info`, `warn` or `error` |
 | `config` | `$XDG_CONFIG_HOME/starport/config.yaml` | YAML file with the settings above |
 
@@ -60,6 +66,35 @@ of `mtls-client-ca` there is no connection at all, so health checks there need o
 The files are read again when they change, without a restart. If they can't be used the
 daemon warns and goes on with the last ones, but it doesn't start without good ones.
 New authorities count for new connections.
+
+### Certificates for apps
+
+With an `upstream-ca-*` setting the front component of an app can have a certificate, by
+which Pylon knows that it reaches the right one. This is off by default. The seven
+settings are only valid together, and with the `mtls-*` ones. The files are read for each
+use, so new ones need no restart.
+
+The key is made by the Nexus node, on a drive of its own that never leaves the node.
+Starport never has it. It gives the node a token for one enrollment, and the node sends a
+signing request to the listener for client certificates:
+
+```
+POST /api/v1/internal/upstream-tls/enrollments/{enrollment_id}/sign
+POST /api/v1/internal/upstream-tls/enrollments/{enrollment_id}/renew
+```
+
+Nobody but the nodes in `upstream-tls-node-identities` may call these, and no node for
+another. Starport signs only what it enrolled itself: this node, drive and name, for a
+generation that is active. The token counts once. Whoever repeats a request gets the same
+certificate; the same token or serial with another key is refused. Once an enrollment is
+retired, nothing is given out for it any more, not even what was issued before.
+
+The CA's template must issue exactly the one DNS name, for server authentication
+alone. Starport checks that, the key, the chain and the dates of all that it gets, and
+takes nothing else. If the CA gives no clear answer, it may have issued a certificate. The
+answer is then `UNKNOWN_OUTCOME`, and nothing else is signed for that request. A rollout
+that waits for it fails after 10 minutes, and the next one enrolls anew. If it was a
+renewal, roll out again before the present certificate ends.
 
 ## Set up
 
@@ -118,12 +153,31 @@ Only an app with a database, an ingress or jobs needs the rest:
 | `ingress_slots` | the routes and endpoints it may use. `access.mode` is `open` or `authenticated`, `proxy_sources` are the addresses that Pylon connects from |
 | `jobs` | images that may run once, with the exact secret versions. `purpose` is `pre_switch_migration`, `ad_hoc_bootstrap` or `ad_hoc_maintenance`, and `network` is the `network_cidr` |
 | `pylon_url`, `nodes` | where Pylon is, and Nexus on each node by the node's ID |
+| `pylon_instances` | every Pylon that serves the routes, if there are several. Name each itself, not a load balancer: Starport reads the routes from all of them |
 | `peer_credential`, `peer_ca` | the client certificate with its key that Starport shows Pylon and the nodes, and the certificate authority of theirs |
 
 In Pylon, make the route and an endpoint without an address. The endpoint's `source`
 is the slot's `endpoint_source`, and its `source_ref` is the ID of the installation.
 That is only known once the installation is there: create it without the ingress, set
 `source_ref`, and roll out the release with the ingress.
+
+For a [certificate](#certificates-for-apps), an ingress slot also has:
+
+| | |
+|---|---|
+| `upstream_tls_server_name` | the full DNS name that the app proves, in lower case: one label below `upstream-ca-dns-suffix` that says nothing about the app, and that no other slot has |
+| `upstream_tls_ca_source` | `internal`, for a certificate from the CA above, or `system` if the app has one of a public CA itself |
+| `upstream_tls_issuer_profile` | the issuer profile of Nexus that calls this Starport. Needed with `internal`; there is no default |
+
+- Give the route the same `tls_server_name` and `tls_ca_source`, and the protocol HTTPS.
+- `nodes` must have the URL of the node that runs the app, since Nexus doesn't pass on
+  calls about drives.
+- Starport connects to the app before it gets traffic, so the node must admit
+  Starport's address. It admits none but the `proxy_sources`, so Starport has to connect
+  from one of those.
+- Nexus gives the key the mode `0600` and its own user, so the app needs an entrypoint that
+  can read it.
+- The slot's front port must be `https`. Roll out again after a change of these fields.
 
 A `principal` is `user:<sub>`, the subject of a token, or `mtls:<name>`, the name in a
 client certificate.
@@ -194,6 +248,7 @@ set any that begin with `STARPORT_`:
 |---|---|
 | `STARPORT_HOST_<COMPONENT>` | the private IP address of a component of the same revision, such as `STARPORT_HOST_MY_API` for `my-api` |
 | `STARPORT_DATABASE_HOST`, `_PORT`, `_NAME`, `_USER` | the database, by its private IP address. Its password is a secret file |
+| `STARPORT_UPSTREAM_TLS_<SLOT>` | the directory with the certificate for an ingress slot: `/etc/starport/upstream-tls/<slot>`, with `client.crt`, `client.key` and `ca.crt`. Read them again when they change, since the node renews them |
 
 Nexus assigns the addresses when it makes the VMs, and keeps them over a restart. Nothing
 starts before all of them are known; there are no names to fall back to. A database
@@ -240,6 +295,14 @@ and the addresses that Pylon connects from. A release only names the slot.
 - Each change is recorded before it is sent. If the answer is lost, whoever comes
   next, also a newer generation, makes a change of its own first, so that Pylon
   refuses the lost one if it arrives late.
+- If the slot has a server name, every Pylon must have the route with that name and CA
+  source. Starport then makes a TLS handshake with the revision, and only one that shows
+  a certificate for exactly that name gets the endpoint. `upstream_tls_server_name` and
+  `upstream_tls_internal_ca_configured` in the binding say what the routes have, not that a
+  handshake succeeded; they are empty if a route doesn't fit or can't be read.
+- Each VM gets a drive, an enrollment and a key of its own, before it starts. They are
+  retired when it is replaced, stopped or uninstalled, or the slot is taken away. First of
+  all a node must have the slot's issuer profile; otherwise no token is made.
 - If Pylon gives no answer the binding is `unavailable`: try again. That and
   `mismatch` don't prove that nothing is served.
 

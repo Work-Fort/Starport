@@ -94,7 +94,7 @@ func judge(op domain.Operation, err error) (code domain.FailureCode, final bool)
 		return domain.FailureSecretsMissing, false
 	case errors.Is(err, domain.ErrPermissionDenied):
 		code = domain.FailureDenied
-	case errors.Is(err, domain.ErrStartupTimeout):
+	case errors.Is(err, domain.ErrStartupTimeout), errors.Is(err, domain.ErrUpstreamIdentity):
 		code = domain.FailureNotReady
 	case errors.Is(err, domain.ErrRouteMismatch):
 		code = domain.FailureRoute
