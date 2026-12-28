@@ -125,6 +125,8 @@ type IngressSlot struct {
 	// ProxySources are the addresses that Pylon connects from. Nothing else may
 	// reach a published port.
 	ProxySources []string `json:"proxy_sources"`
+	// UpstreamTLS is the certificate that Pylon must expect of the app.
+	UpstreamTLS
 }
 
 // carrierNAT is not public, and private overlay networks use it.
@@ -170,7 +172,7 @@ func (s IngressSlot) Validate() error {
 			return fmt.Errorf("a proxy source that isn't one address is %w", ErrInvalid)
 		}
 	}
-	return nil
+	return s.UpstreamTLS.Validate()
 }
 
 // Route is an operator's route as Pylon returned it.
@@ -187,7 +189,11 @@ type Route struct {
 	PreserveHost         bool
 	// UpstreamHTTPS: Pylon speaks HTTPS to the endpoint whatever that says.
 	UpstreamHTTPS bool
-	Revision      int64
+	// UpstreamServerName and UpstreamCASource are what Pylon verifies then. A source
+	// that isn't known is none of the CASources.
+	UpstreamServerName string
+	UpstreamCASource   CASource
+	Revision           int64
 }
 
 // RouteState is whether a route serves. Any other value than these two means
@@ -257,6 +263,33 @@ type Verified struct {
 	ForwardAuthorization bool
 	PreserveHost         bool
 	ProtectedHop         bool
+	// The next two are only what the route is configured with, not that an app showed
+	// such a certificate.
+	UpstreamServerName string `json:",omitempty"`
+	UpstreamInternalCA bool   `json:",omitempty"`
+}
+
+// CheckAll is Check for the route as each Pylon that serves it returned it. All of them
+// have to fit, and only what all have counts as verified.
+func (s IngressSlot) CheckAll(in IngressIntent, routes []Route, e Endpoint, to Address) (Verified, bool) {
+	if len(routes) == 0 {
+		return Verified{}, false
+	}
+	all, fits := s.Check(in, routes[0], e, to)
+	for _, r := range routes[1:] {
+		v, ok := s.Check(in, r, e, to)
+		fits = fits && ok
+		all.PrivateListener = all.PrivateListener && v.PrivateListener
+		all.AccessPolicy = all.AccessPolicy && v.AccessPolicy
+		all.ForwardAuthorization = all.ForwardAuthorization && v.ForwardAuthorization
+		all.PreserveHost = all.PreserveHost && v.PreserveHost
+		all.ProtectedHop = all.ProtectedHop && v.ProtectedHop
+		all.UpstreamInternalCA = all.UpstreamInternalCA && v.UpstreamInternalCA
+		if all.UpstreamServerName != v.UpstreamServerName {
+			all.UpstreamServerName = ""
+		}
+	}
+	return all, fits
 }
 
 // Owns reports whether e is the slot's endpoint, and Starport's to change.
@@ -275,12 +308,17 @@ func (s IngressSlot) Check(in IngressIntent, r Route, e Endpoint, to Address) (V
 		ForwardAuthorization: r.ForwardAuthorization,
 		PreserveHost:         r.PreserveHost,
 		// A private address alone doesn't protect anything.
-		ProtectedHop: r.UpstreamHTTPS || to.Protocol == ProtocolHTTPS || to.Host == "127.0.0.1" || to.Host == "::1",
+		ProtectedHop:       r.UpstreamHTTPS || to.Protocol == ProtocolHTTPS || to.Host == "127.0.0.1" || to.Host == "::1",
+		UpstreamServerName: r.UpstreamServerName,
+		UpstreamInternalCA: r.UpstreamCASource == CASourceInternal,
 	}
+	// Pylon only verifies the app if the route itself says HTTPS.
+	identity := s.ServerName == "" || r.UpstreamServerName == s.ServerName && r.UpstreamCASource == s.CASource &&
+		r.UpstreamHTTPS && to.Protocol == ProtocolHTTPS
 	ok := s.Owns(e) && !e.Disabled &&
 		r.ID == s.RouteID && r.ProjectID == s.ProjectID && r.EndpointID == s.EndpointID && r.Host == s.Host && r.PathPrefix == "/" &&
 		(r.State == RouteActive || r.State == RoutePending) &&
-		v.PrivateListener && v.AccessPolicy &&
+		v.PrivateListener && v.AccessPolicy && identity &&
 		v.ForwardAuthorization == in.ForwardAuthorization &&
 		(v.PreserveHost || !in.PreserveHost) &&
 		(v.ProtectedHop || !in.RequireProtectedHop && !in.ForwardAuthorization)

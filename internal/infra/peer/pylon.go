@@ -4,6 +4,7 @@ package peer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/netip"
@@ -16,17 +17,39 @@ import (
 )
 
 // Pylon implements domain.Gateway. It has no way to change a route.
-type Pylon struct{ client *Client }
+type Pylon struct {
+	client *Client
+	// readers are the instances that serve routes.
+	readers []*Client
+}
 
 var _ domain.Gateway = (*Pylon)(nil)
 
-// NewPylon returns the gateway that c calls.
-func NewPylon(c *Client) *Pylon { return &Pylon{client: c} }
+// NewPylon returns the gateway that c calls. instances are all that serve routes, if
+// that isn't c alone.
+func NewPylon(c *Client, instances ...*Client) *Pylon {
+	if len(instances) == 0 {
+		instances = []*Client{c}
+	}
+	return &Pylon{client: c, readers: instances}
+}
 
-// Route implements domain.Gateway.
-func (p *Pylon) Route(ctx context.Context, id string) (domain.Route, error) {
+// Routes implements domain.Gateway.
+func (p *Pylon) Routes(ctx context.Context, id string) (routes []domain.Route, err error) {
+	for _, c := range p.readers {
+		r, e := readRoute(ctx, c, id)
+		if e != nil {
+			err = errors.Join(err, e)
+			continue
+		}
+		routes = append(routes, r)
+	}
+	return routes, err
+}
+
+func readRoute(ctx context.Context, c *Client, id string) (domain.Route, error) {
 	var out pylonv1.GetRouteResponse
-	status, refusal, err := p.client.call(ctx, http.MethodGet, nil, &out, "v1", "routes", id)
+	status, refusal, err := c.call(ctx, http.MethodGet, nil, &out, "v1", "routes", id)
 	if err != nil {
 		return domain.Route{}, err
 	}
@@ -56,6 +79,8 @@ func (p *Pylon) Route(ctx context.Context, id string) (domain.Route, error) {
 		ForwardAuthorization: r.GetAccess().GetForwardAuthorization(),
 		PreserveHost:         upstream.GetPreserveHost(),
 		UpstreamHTTPS:        upstream.GetProtocol() == pylonv1.RouteProtocol_ROUTE_PROTOCOL_HTTPS,
+		UpstreamServerName:   upstream.GetTlsServerName(),
+		UpstreamCASource:     caSource(upstream.GetTlsCaSource()),
 		Revision:             r.GetRevision(),
 	}
 	if route.PathPrefix == "" {
@@ -145,6 +170,13 @@ func unread(status int, code string) error {
 // "unspecified", which is none that the domain knows: Pylon stores its defaults,
 // and wire drops values that are newer than this program.
 func name(value, prefix string) string { return strings.ToLower(strings.TrimPrefix(value, prefix)) }
+
+func caSource(s pylonv1.UpstreamCASource) domain.CASource {
+	if s == pylonv1.UpstreamCASource_UPSTREAM_CA_SOURCE_UNSPECIFIED {
+		return domain.CASourceUnspecified
+	}
+	return domain.CASource(name(s.String(), "UPSTREAM_CA_SOURCE_"))
+}
 
 func protocol(p pylonv1.RouteProtocol) domain.Protocol {
 	return domain.Protocol(name(p.String(), "ROUTE_PROTOCOL_"))

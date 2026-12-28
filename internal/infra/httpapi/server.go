@@ -32,6 +32,9 @@ type API struct {
 	Service *app.Service
 	Tokens  domain.TokenVerifier
 	Tasks   *app.Tasks
+	// Upstream signs for the nodes that Nodes names. Without Nodes it isn't served.
+	Upstream *app.UpstreamTLS
+	Nodes    map[domain.Principal]string
 }
 
 // Identify says who sent a request.
@@ -39,20 +42,25 @@ type Identify func(*http.Request) (domain.Principal, error)
 
 // Server returns the server for callers with a token, to listen on addr.
 func (a *API) Server(addr string) *http.Server {
-	return a.server(addr, a.byToken)
+	return a.server(addr, a.byToken, func(*http.ServeMux) {})
 }
 
 // CertificateServer returns a server that knows callers by identify alone, and
 // takes no tokens. The caller sets its TLSConfig.
 func (a *API) CertificateServer(addr string, identify Identify) *http.Server {
-	return a.server(addr, identify)
+	return a.server(addr, identify, func(mux *http.ServeMux) {
+		if len(a.Nodes) > 0 {
+			a.upstreamTLS(mux, identify)
+		}
+	})
 }
 
-func (a *API) server(addr string, identify Identify) *http.Server {
+func (a *API) server(addr string, identify Identify, more func(*http.ServeMux)) *http.Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/health", a.health)
 	mux.HandleFunc("GET /ui/health", a.manifest)
 	a.installations(mux, identify)
+	more(mux)
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { writeError(w, http.StatusNotFound, "not found") })
 	return &http.Server{
 		Addr:              addr,

@@ -25,6 +25,7 @@ import (
 	"github.com/Work-Fort/Starport/internal/infra/peer"
 	"github.com/Work-Fort/Starport/internal/infra/secretfiles"
 	"github.com/Work-Fort/Starport/internal/infra/sqlstore"
+	"github.com/Work-Fort/Starport/internal/infra/stepca"
 )
 
 const (
@@ -42,6 +43,13 @@ func runDaemon(ctx context.Context, cfg *config.Config) (err error) {
 		certificates, err = mtls.ServerConfig(mtls.Files{Cert: cfg.MTLS.CertFile, Key: cfg.MTLS.KeyFile, ClientCA: cfg.MTLS.ClientCAFile})
 		if err != nil {
 			return fmt.Errorf("client-certificate listener: %w", err)
+		}
+	}
+	var ca *stepca.CA
+	if u := cfg.UpstreamCA; u.URL != "" {
+		ca, err = stepca.New(stepca.Config{URL: u.URL, Provisioner: u.Provisioner, Root: u.RootFile, Cert: u.CertFile, Key: u.KeyFile})
+		if err != nil {
+			return fmt.Errorf("CA for apps: %w", err)
 		}
 	}
 	store, err := sqlstore.Open(ctx, cfg.DB)
@@ -71,7 +79,13 @@ func runDaemon(ctx context.Context, cfg *config.Config) (err error) {
 	deployer := app.NewDeployer(store, registry, compute, secrets, time.Now)
 	worker := app.NewWorker(store, app.Runtimes{Databases: nexus.NewDatabases(compute), Jobs: nexus.NewJobs(compute), Secrets: secrets, Registry: registry})
 	peers := peer.New(store, secrets)
-	deployer.With(worker, app.NewIngress(store, peers, peers))
+	var signer domain.UpstreamSigner
+	if ca != nil { // not a nil CA in the interface
+		signer = ca
+	}
+	upstream := app.NewUpstreamTLS(store, nexus.NewCredentialDrives(compute, peers.HTTP), signer, cfg.UpstreamCA.DNSSuffix, time.Now)
+	api.Upstream, api.Nodes = upstream, cfg.UpstreamCA.Nodes
+	deployer.With(worker, app.NewIngress(store, peers, peers).Verify(stepca.NewProber(ca))).Enroll(upstream)
 	background.Go(func() { app.NewReconciler(store, store, deployer).Run(ctx, reconcileEvery) })
 	background.Go(func() { worker.Run(ctx, reconcileEvery) })
 

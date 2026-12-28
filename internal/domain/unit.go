@@ -52,6 +52,8 @@ type Workload struct {
 	Network        Network
 	Image          string // "<host>/<repository>@sha256:<hex>"
 	Component      Component
+	// Env are variables that Starport adds to those of the component.
+	Env map[string]string
 }
 
 // Resource is what the runtime says about a unit.

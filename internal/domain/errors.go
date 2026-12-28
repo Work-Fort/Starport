@@ -55,6 +55,8 @@ var (
 	ErrJobFailed = errors.New("the job failed")
 	// ErrRollbackBlocked means that there is no way back to a revision.
 	ErrRollbackBlocked = errors.New("rollback blocked")
+	// ErrUpstreamIdentity means that an app doesn't show the certificate it has to.
+	ErrUpstreamIdentity = errors.New("the app doesn't show the right certificate")
 	// ErrUnhealthy means that a restored database didn't pass its check.
 	ErrUnhealthy = errors.New("the restored database failed its check")
 )

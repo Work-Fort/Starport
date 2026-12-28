@@ -269,7 +269,8 @@ func toBinding(b domain.IngressBinding) *starportv1.IngressBinding {
 		Host: b.Host, PylonRouteRevision: b.RouteRevision, PylonEndpointRevision: b.EndpointRevision, RevisionId: b.RevisionID,
 		ForwardAuthorizationVerified: b.Verified.ForwardAuthorization, PreserveHostVerified: b.Verified.PreserveHost,
 		ProtectedHopVerified: b.Verified.ProtectedHop, PrivateListenerVerified: b.Verified.PrivateListener,
-		AccessPolicyVerified: b.Verified.AccessPolicy, VerifiedAt: toTime(b.VerifiedAt)}
+		AccessPolicyVerified: b.Verified.AccessPolicy, VerifiedAt: toTime(b.VerifiedAt),
+		UpstreamTlsServerName: b.Verified.UpstreamServerName, UpstreamTlsInternalCaConfigured: b.Verified.UpstreamInternalCA}
 }
 
 func toTime(t time.Time) *timestamppb.Timestamp {

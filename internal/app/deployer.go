@@ -32,6 +32,8 @@ type Deployer struct {
 	// Without them no release may need any.
 	worker  *Worker
 	ingress *Ingress
+	// upstream gets apps their certificates. Without it no slot may need one.
+	upstream *UpstreamTLS
 }
 
 var _ domain.Runtime = (*Deployer)(nil)
@@ -59,6 +61,12 @@ func (d *Deployer) With(worker *Worker, ingress *Ingress) *Deployer {
 	return d
 }
 
+// Enroll has the Deployer get apps their certificates with upstream.
+func (d *Deployer) Enroll(upstream *UpstreamTLS) *Deployer {
+	d.upstream = upstream
+	return d
+}
+
 // Apply implements domain.Runtime.
 func (d *Deployer) Apply(ctx context.Context, op domain.Operation) (domain.Observation, error) {
 	reached := domain.Observation{Generation: op.Generation, State: op.Desired}
@@ -73,6 +81,9 @@ func (d *Deployer) Apply(ctx context.Context, op domain.Operation) (domain.Obser
 		}
 		// Ports are only given up once nothing leads to them.
 		if err := d.withdraw(ctx, i, nil); err != nil {
+			return reached, err
+		}
+		if err := d.upstream.retire(ctx, i.ID, func(domain.UpstreamEnrollment) bool { return true }); err != nil {
 			return reached, err
 		}
 		return reached, d.removeUnits(ctx, i.ID, func(domain.Unit) bool { return true })
@@ -231,13 +242,14 @@ func (d *Deployer) unitOf(ctx context.Context, id domain.InstallationID, generat
 
 // workloadKey identifies a unit with everything it is made from, also the versions
 // of its secrets: Nexus doesn't compare those when a create is repeated.
-func workloadKey(u domain.Unit, c domain.Component) (string, error) {
+func workloadKey(u domain.Unit, c domain.Component, env map[string]string) (string, error) {
 	document, err := json.Marshal(struct {
 		Installation domain.InstallationID
 		Generation   int64
 		Revision     domain.RevisionID
 		Component    domain.Component
-	}{u.InstallationID, u.Generation, u.Revision, c})
+		Env          map[string]string `json:",omitempty"`
+	}{u.InstallationID, u.Generation, u.Revision, c, env})
 	sum := sha256.Sum256(document)
 	return "starport-" + hex.EncodeToString(sum[:]), err
 }
@@ -304,7 +316,8 @@ func (r *rollout) create(ctx context.Context, u domain.Unit, c domain.Component)
 	if err != nil {
 		return domain.Resource{}, fmt.Errorf("find the image: %w", err)
 	}
-	key, err := workloadKey(u, c)
+	env := r.upstreamEnv(c)
+	key, err := workloadKey(u, c, env)
 	if err != nil {
 		return domain.Resource{}, err
 	}
@@ -312,7 +325,7 @@ func (r *rollout) create(ctx context.Context, u domain.Unit, c domain.Component)
 		return domain.Resource{}, err
 	}
 	return r.compute.Create(ctx, domain.Workload{Name: u.Name, Key: key, InstallationID: r.i.ID, Generation: u.Generation,
-		ProjectID: r.i.ProjectID, Network: r.network, Image: ref, Component: c})
+		ProjectID: r.i.ProjectID, Network: r.network, Image: ref, Component: c, Env: env})
 }
 
 func (d *Deployer) save(ctx context.Context, u *domain.Unit, r domain.Resource) error {
@@ -452,10 +465,17 @@ func (d *Deployer) removeUnits(ctx context.Context, id domain.InstallationID, wh
 }
 
 func (d *Deployer) removeUnit(ctx context.Context, u domain.Unit) error {
+	// First of all, so that no certificate is given out for it any more.
+	if err := d.upstream.retire(ctx, u.InstallationID, forUnit(u)); err != nil {
+		return err
+	}
 	r, err := d.compute.Find(ctx, u)
 	if errors.Is(err, domain.ErrNotFound) {
 		if u.ResourceID == "" && d.now().Before(u.CreatedAt.Add(lostCreate)) {
 			return domain.ErrNotReady // it may still appear
+		}
+		if err := d.upstream.discard(ctx, u); err != nil {
+			return err
 		}
 		return d.store.RemoveUnit(ctx, u)
 	}
@@ -479,6 +499,9 @@ func (d *Deployer) removeUnit(ctx context.Context, u domain.Unit) error {
 			return err
 		}
 		return domain.ErrNotReady
+	}
+	if err := d.upstream.discard(ctx, u); err != nil {
+		return err
 	}
 	if err := d.compute.Delete(ctx, r.ID); err != nil && !errors.Is(err, domain.ErrNotFound) {
 		return err

@@ -24,11 +24,20 @@ type Ingress struct {
 	store   domain.IngressStore
 	gateway domain.Gateway
 	nodes   domain.Nodes
+	// prober looks at the certificates of apps. Without it none gets traffic whose slot
+	// asks for one.
+	prober domain.UpstreamProber
 }
 
 // NewIngress returns an Ingress.
 func NewIngress(store domain.IngressStore, gateway domain.Gateway, nodes domain.Nodes) *Ingress {
 	return &Ingress{store: store, gateway: gateway, nodes: nodes}
+}
+
+// Verify has the Ingress look at the certificates of apps with prober.
+func (g *Ingress) Verify(prober domain.UpstreamProber) *Ingress {
+	g.prober = prober
+	return g
 }
 
 // Publish moves the traffic of a slot to target, for one generation of the
@@ -107,7 +116,7 @@ func (g *Ingress) Precheck(ctx context.Context, id domain.InstallationID, in dom
 		return err
 	}
 	m := g.move(slot, 0, domain.IngressTarget{}, nil)
-	route, err := g.gateway.Route(ctx, slot.RouteID)
+	routes, err := g.gateway.Routes(ctx, slot.RouteID)
 	if err != nil {
 		_, err = m.unread("route", err)
 		return fmt.Errorf("ingress slot %s: %w", slot.Name, err)
@@ -118,7 +127,7 @@ func (g *Ingress) Precheck(ctx context.Context, id domain.InstallationID, in dom
 		return fmt.Errorf("ingress slot %s: %w", slot.Name, err)
 	}
 	// Whether the hop is protected depends on the address, which isn't known yet.
-	if _, ok := slot.Check(in, route, endpoint, domain.Address{Protocol: domain.ProtocolHTTPS}); !ok {
+	if _, ok := slot.CheckAll(in, routes, endpoint, domain.Address{Protocol: domain.ProtocolHTTPS}); !ok {
 		return fmt.Errorf("ingress slot %s: %w", slot.Name, domain.ErrRouteMismatch)
 	}
 	return nil
@@ -197,6 +206,9 @@ func withdrawn(err error) bool {
 	if err == nil {
 		return true
 	}
+	if errors.Is(err, domain.ErrUpstreamIdentity) {
+		return true // see probe
+	}
 	for _, unsure := range []error{domain.ErrUnavailable, domain.ErrStale, domain.ErrRefused, domain.ErrNotFound} {
 		if errors.Is(err, unsure) {
 			return false
@@ -249,6 +261,9 @@ func (g *Ingress) record(ctx context.Context, m *move, state domain.BindingState
 		m.binding.RevisionID = m.target.RevisionID
 	case domain.BindingPending:
 		m.binding.Verified = domain.Verified{}
+	case domain.BindingMismatch:
+		// The trust of a route that doesn't fit is worth nothing.
+		m.binding.Verified.UpstreamServerName, m.binding.Verified.UpstreamInternalCA = "", false
 	case domain.BindingUnavailable:
 		m.binding.Verified, m.binding.VerifiedAt = domain.Verified{}, time.Time{}
 		m.binding.RouteRevision, m.binding.EndpointRevision = 0, 0
@@ -291,17 +306,17 @@ func (m *move) run(ctx context.Context) (domain.BindingState, error) {
 // round reads route and endpoint, and makes one change at most that is based on
 // nothing older. It returns no state if they have to be read again.
 func (m *move) round(ctx context.Context) (domain.BindingState, error) {
-	route, err := m.gateway.Route(ctx, m.slot.RouteID)
-	if err != nil {
-		return m.unread("route", err)
+	routes, unread := m.gateway.Routes(ctx, m.slot.RouteID)
+	if unread != nil && len(routes) == 0 {
+		return m.unread("route", unread)
 	}
 	endpoint, err := m.gateway.Endpoint(ctx, m.slot.EndpointID)
 	if err != nil {
 		return m.unread("endpoint", err)
 	}
-	verified, fits := m.slot.Check(m.target.Intent, route, endpoint, m.target.Address)
+	verified, fits := m.slot.CheckAll(m.target.Intent, routes, endpoint, m.target.Address)
 	m.binding.Verified, m.binding.VerifiedAt = verified, time.Now().UTC().Truncate(time.Millisecond)
-	m.binding.RouteRevision, m.binding.EndpointRevision = route.Revision, endpoint.Revision
+	m.binding.RouteRevision, m.binding.EndpointRevision = oldest(routes), endpoint.Revision
 
 	if !m.slot.Owns(endpoint) || endpoint.Disabled {
 		// Not ours to change. An operator's disable stays, with what is behind it.
@@ -312,9 +327,13 @@ func (m *move) round(ctx context.Context) (domain.BindingState, error) {
 		if serving = m.at(endpoint.Address); serving == nil {
 			return domain.BindingMismatch, fmt.Errorf("the endpoint leads to something unknown: %w", domain.ErrRouteMismatch)
 		}
-		if _, ok := m.slot.Check(serving.Intent, route, endpoint, serving.Address); !ok {
+		if _, ok := m.slot.CheckAll(serving.Intent, routes, endpoint, serving.Address); !ok {
 			return m.withdraw(ctx, endpoint)
 		}
+	}
+	if unread != nil {
+		// Those that answered fit what is served, but all of them have to.
+		return m.unread("route", unread)
 	}
 	// A change whose answer was lost, perhaps one of an older generation, may still
 	// be made at this revision. Writing what is there already makes that stale.
@@ -335,7 +354,7 @@ func (m *move) round(ctx context.Context) (domain.BindingState, error) {
 		// What is served now, if anything, fits the route. Only the target doesn't.
 		return domain.BindingMismatch, fmt.Errorf("revision %s: %w", m.target.RevisionID, domain.ErrRouteMismatch)
 	}
-	if route.State != domain.RouteActive {
+	if slices.ContainsFunc(routes, func(r domain.Route) bool { return r.State != domain.RouteActive }) {
 		return domain.BindingPending, fmt.Errorf("the route does not serve yet: %w", domain.ErrUnavailable)
 	}
 	if state, err := m.checkNode(ctx); err != nil {
@@ -344,7 +363,43 @@ func (m *move) round(ctx context.Context) (domain.BindingState, error) {
 	if serving != nil && serving.Address == m.target.Address {
 		return domain.BindingBound, nil
 	}
+	// What the route says is no proof of what the app shows.
+	if err := m.probe(ctx); err != nil {
+		switch {
+		case !errors.Is(err, domain.ErrUpstreamIdentity):
+			return domain.BindingUnavailable, err
+		case m.only && serving != nil:
+			state, lost := m.withdraw(ctx, endpoint)
+			if lost != nil {
+				lost = errors.Join(lost, err)
+			}
+			return state, lost
+		}
+		return domain.BindingPending, err
+	}
 	return m.change(ctx, endpoint, &m.target)
+}
+
+// oldest returns the lowest revision that a Pylon has of the route.
+func oldest(routes []domain.Route) int64 {
+	revision := routes[0].Revision
+	for _, r := range routes {
+		revision = min(revision, r.Revision)
+	}
+	return revision
+}
+
+// probe connects to the target, and checks that it shows the certificate that Pylon will
+// expect. If it fails with ErrUpstreamIdentity, no traffic goes to the target, and with
+// only to nothing else either.
+func (m *move) probe(ctx context.Context) error {
+	if m.slot.ServerName == "" {
+		return nil
+	}
+	if m.prober == nil {
+		return fmt.Errorf("the certificate of the app can't be checked: %w", domain.ErrUnavailable)
+	}
+	return m.prober.ProbeUpstream(ctx, m.target.Address, m.slot.ServerName, m.slot.CASource)
 }
 
 // change points the endpoint to something that fits, or to nothing. What comes
