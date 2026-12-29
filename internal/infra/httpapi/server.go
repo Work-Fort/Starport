@@ -88,7 +88,8 @@ func (a *API) manifest(w http.ResponseWriter, r *http.Request) {
 		code, status = http.StatusServiceUnavailable, "unhealthy"
 	}
 	body, err := protojson.MarshalOptions{UseProtoNames: true, EmitDefaultValues: true}.Marshal(&commonv1.ServiceManifest{
-		Name: "starport", Label: "Starport", Route: "/starport", Display: "nav", Version: &a.Version, Status: &status,
+		Name: "starport", Label: "Starport", Route: "/starport", Display: "nav", Icon: "rocket",
+		Version: &a.Version, Status: &status,
 	})
 	var compact bytes.Buffer // protojson varies its whitespace on purpose
 	if err == nil {
