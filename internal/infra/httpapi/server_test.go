@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -51,9 +52,18 @@ func TestHealth(t *testing.T) {
 }
 
 func TestManifestKeepsTheContract(t *testing.T) {
+	body := get(nil, "GET", "/ui/health").Body
+	for _, want := range []string{`"label":"Starport"`, `"icon":"rocket"`} {
+		if !strings.Contains(body.String(), want) {
+			t.Errorf("no %s in %s", want, body)
+		}
+	}
 	var m commonv1.ServiceManifest
-	if err := protojson.Unmarshal(get(nil, "GET", "/ui/health").Body.Bytes(), &m); err != nil {
+	if err := protojson.Unmarshal(body.Bytes(), &m); err != nil {
 		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`).MatchString(m.GetIcon()) {
+		t.Errorf("icon %q is not a valid icon name", m.GetIcon())
 	}
 	if m.GetName() != "starport" || m.GetRoute() != "/starport" || m.GetVersion() != "v1.2.3" {
 		t.Errorf("%v", &m)
