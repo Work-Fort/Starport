@@ -330,7 +330,7 @@ export function ListTable<T>(props: { list: List<T>; label: string; empty: strin
 /** A state in words and color. */
 export function State(props: { is: Named }) {
   return (
-    <void-badge size="sm" color={props.is.color}>
+    <void-badge size="sm" color={props.is.color} variant={props.is.color === 'default' ? 'outline' : 'filled'}>
       {props.is.label}
     </void-badge>
   );

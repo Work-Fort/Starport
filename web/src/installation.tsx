@@ -9,7 +9,7 @@ import {
   type Operation,
   type PinStatus,
 } from '@workfort/proto';
-import { createEffect, createMemo, createSignal, Match, Show, Switch, useContext } from 'solid-js';
+import { createEffect, createMemo, createSignal, Match, Show, Switch, untrack, useContext } from 'solid-js';
 import { APIError, createKeys, type Change, type Client, type Ref } from './client';
 import { DatabaseTab } from './database';
 import { on } from './events';
@@ -252,7 +252,7 @@ export function ChangeDialog(props: {
   onClose: () => void;
 }) {
   const [value, setValue] = createSignal('');
-  const expectedGeneration = props.of.seen.status.generation;
+  const expectedGeneration = untrack(() => props.of.seen.status.generation);
   const keyFor = createKeys();
   const typed = () => value().trim();
   return (
