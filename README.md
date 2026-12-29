@@ -44,8 +44,8 @@ users can see the command line. These are only what is needed to start: all
 other state belongs in the database.
 
 `/v1/health` answers `200`, or `503` if the database doesn't. `/ui/health` is the
-service manifest for Pylon: `267` means healthy, without a UI. Neither needs a
-sign-in. On `SIGTERM` the daemon gives requests 10 seconds to finish, and then
+service manifest for Pylon: `200` with the hash of the [web UI](#web-ui), or `267` from
+a binary that was built without it. Neither needs a sign-in. On `SIGTERM` the daemon gives requests 10 seconds to finish, and then
 closes the database.
 
 ### Client certificates
@@ -366,6 +366,21 @@ and then roll out a release with the image above right after Starport. Its data 
 **Not there yet:** readiness checks over HTTPS (use an HTTP port for them), public
 ingress, and ad hoc jobs without a database.
 
+## Web UI
+
+[Scope](https://github.com/Work-Fort/Scope) loads the UI from `/ui/remoteEntry.js` and
+shows it at `/starport`: installations with their components, ingress, image pins,
+revisions, operations, database and jobs. It can do what the person who is signed in to
+Scope may do in the API.
+
+`GET /api/v1/projects` tells callers in which projects they may read something, and which
+permissions they have there. Without any the list is empty:
+
+```json
+{"principal": "user:<sub>", "projects": [
+  {"project_id": "prj_1", "permissions": ["starport:write"], "installation_grants": {"spi_1": ["starport:admin"]}}]}
+```
+
 ## Develop
 
 `mise run ci` runs the linters, the tests and a release build. Tests use
@@ -373,3 +388,9 @@ SQLite, and PostgreSQL too if `STARPORT_TEST_POSTGRES_DSN` names a server where
 they may create databases. CI always runs both. The restore drill starts a server of its
 own, and is skipped without `initdb`. `mise run check:postgres-image <image> <major>`
 checks a built `Dockerfile.postgres` with docker, as CI does.
+
+The UI is in `web`: SolidJS with the components of `@voidable/ui`, and no CSS of its own.
+`mise run web:build` builds it, and `build:release` embeds that. `mise run build:dev`
+leaves it out. For `pnpm dev` in `web`, set `STARPORT_URL` to a running Starport; requests
+are sent on without signing in, which Scope does otherwise. `web/public/mfe-verify.json`
+has made-up data and journeys for Scope's verifier of microfrontends.

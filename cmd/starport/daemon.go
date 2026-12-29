@@ -26,6 +26,7 @@ import (
 	"github.com/Work-Fort/Starport/internal/infra/secretfiles"
 	"github.com/Work-Fort/Starport/internal/infra/sqlstore"
 	"github.com/Work-Fort/Starport/internal/infra/stepca"
+	webui "github.com/Work-Fort/Starport/web"
 )
 
 const (
@@ -59,7 +60,7 @@ func runDaemon(ctx context.Context, cfg *config.Config) (err error) {
 	defer func() { err = errors.Join(err, store.Close()) }()
 
 	service := app.NewService(store, store, store)
-	api := &httpapi.API{Health: app.NewHealth(store), Version: Version, Service: service, Tasks: app.NewTasks(service, store)}
+	api := &httpapi.API{Health: app.NewHealth(store), Version: Version, Service: service, Tasks: app.NewTasks(service, store), UI: webui.Files()}
 	// The background work ends before the database closes.
 	ctx, stop := context.WithCancel(ctx)
 	var background sync.WaitGroup

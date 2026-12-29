@@ -1,0 +1,73 @@
+{
+  "operations": [
+    {
+      "operation_id": "spo_wiki0004",
+      "project_id": "prj_docs",
+      "installation_id": "spi_wiki01",
+      "kind": "OPERATION_KIND_DB_RESTORE",
+      "generation": "3",
+      "state": "OPERATION_STATE_SUCCEEDED",
+      "created_at": "2026-12-18T09:00:00Z",
+      "updated_at": "2026-12-18T09:04:00Z",
+      "finished_at": "2026-12-18T09:04:00Z",
+      "created_by": {
+        "id": "ann",
+        "kind": "user",
+        "subject": "ann"
+      },
+      "backup_id": "spb_wiki0001"
+    },
+    {
+      "operation_id": "spo_wiki0003",
+      "project_id": "prj_docs",
+      "installation_id": "spi_wiki01",
+      "kind": "OPERATION_KIND_ROLLOUT",
+      "generation": "3",
+      "state": "OPERATION_STATE_SUCCEEDED",
+      "created_at": "2026-12-12T09:00:00Z",
+      "updated_at": "2026-12-12T09:04:00Z",
+      "finished_at": "2026-12-12T09:04:00Z",
+      "created_by": {
+        "id": "ann",
+        "kind": "user",
+        "subject": "ann"
+      }
+    },
+    {
+      "operation_id": "spo_wiki0002",
+      "project_id": "prj_docs",
+      "installation_id": "spi_wiki01",
+      "kind": "OPERATION_KIND_ROLLOUT",
+      "generation": "3",
+      "state": "OPERATION_STATE_FAILED",
+      "created_at": "2026-12-11T09:00:00Z",
+      "updated_at": "2026-12-11T09:04:00Z",
+      "finished_at": "2026-12-11T09:04:00Z",
+      "created_by": {
+        "id": "ann",
+        "kind": "user",
+        "subject": "ann"
+      },
+      "error": {
+        "code": "STARPORT_ERROR_CODE_COMPONENT_NOT_READY",
+        "message": "A component didn't become ready in time."
+      }
+    },
+    {
+      "operation_id": "spo_wiki0001",
+      "project_id": "prj_docs",
+      "installation_id": "spi_wiki01",
+      "kind": "OPERATION_KIND_DEPLOY",
+      "generation": "3",
+      "state": "OPERATION_STATE_SUCCEEDED",
+      "created_at": "2026-12-06T09:00:00Z",
+      "updated_at": "2026-12-06T09:04:00Z",
+      "finished_at": "2026-12-06T09:04:00Z",
+      "created_by": {
+        "id": "ann",
+        "kind": "user",
+        "subject": "ann"
+      }
+    }
+  ]
+}

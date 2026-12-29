@@ -1,0 +1,461 @@
+// SPDX-License-Identifier: Apache-2.0
+import {
+  InstallationDesiredState,
+  OperationState,
+  type ComponentStatus,
+  type IngressBinding,
+  type Installation,
+  type InstallationStatus,
+  type Operation,
+  type PinStatus,
+} from '@workfort/proto';
+import { createEffect, createMemo, createSignal, Match, Show, Switch, useContext } from 'solid-js';
+import { APIError, createKeys, type Change, type Client, type Ref } from './client';
+import { DatabaseTab } from './database';
+import { on } from './events';
+import { binding, desired, health, kind, lifecycle, moment, operation, pin, pinPurpose, pinSubject, UNKNOWN, upstreamTLS, visibility } from './format';
+import { Jobs, Operations, Revisions } from './history';
+import { Link, NavContext } from './nav';
+import { may, type Permission, type ProjectAccess } from './permissions';
+import { createQuery } from './query';
+import type { Tab } from './route';
+import { ActionDialog, Button, Loading, Short, State, Table, Text, Trouble } from './ui';
+
+/** How often to look while an operation is under way, and otherwise. */
+export const BUSY = 3_000;
+export const IDLE = 30_000;
+
+export interface Seen {
+  installation: Installation;
+  status: InstallationStatus;
+  access: ProjectAccess | undefined;
+  /** What is under way. */
+  open: Operation | undefined;
+  /** What was under way when this view looked before, and has ended. */
+  ended: Operation | undefined;
+}
+
+/** What the tabs get. */
+export interface Context {
+  client: Client;
+  at: Ref;
+  seen: Seen;
+  /** Changes when something may have been added to the lists. */
+  version: string;
+  may: (want: Permission) => boolean;
+  /** Called once a change was accepted. */
+  changed: () => void;
+}
+
+export function InstallationView(props: { client: Client; at: Ref; tab: Tab }) {
+  const nav = useContext(NavContext);
+  const at = props.at; // the view is made anew for another one
+  let watched = '';
+  let ended: Operation | undefined;
+  const { answer, reload } = createQuery<Seen>(
+    () => '',
+    async (_, signal) => {
+      const [installation, status, all] = await Promise.all([
+        props.client.installation(at, signal),
+        props.client.status(at, signal),
+        props.client.projects(signal),
+      ]);
+      const now = status.currentOperationId;
+      if (watched && watched !== now) ended = await props.client.operation(at, watched, signal);
+      const open = now ? await props.client.operation(at, now, signal) : undefined;
+      if (open) ended = undefined;
+      watched = now;
+      return { installation, status, access: all.projects.find((p) => p.project_id === at.project), open, ended };
+    },
+    (seen) => (seen?.open ? BUSY : IDLE),
+  );
+  const [asking, setAsking] = createSignal<'start' | 'stop' | 'uninstall' | undefined>(undefined);
+  const seen = () => answer().data!;
+  const i = () => seen().installation;
+  const status = () => seen().status;
+  const allowed = (want: Permission) => may(answer().data?.access, at.id, want);
+  const version = createMemo(() => {
+    const s = answer().data;
+    return s ? [s.status.generation, s.open?.operationId, s.open?.state, s.ended?.operationId].join(' ') : '';
+  });
+  const context: Context = {
+    client: props.client,
+    at,
+    get seen() {
+      return seen();
+    },
+    get version() {
+      return version();
+    },
+    may: allowed,
+    changed: reload,
+  };
+  const leaving = () => i().uninstallRequested || i().uninstalledAt !== undefined;
+  const name = () => i().displayName || i().slug;
+  return (
+    <>
+      <void-page-head>
+        <void-breadcrumbs>
+          <void-breadcrumbs-list>
+            <void-breadcrumbs-item>
+              <Link to={{ view: 'installations' }}>Installations</Link>
+            </void-breadcrumbs-item>
+            <void-breadcrumbs-item>{at.project}</void-breadcrumbs-item>
+            <void-breadcrumbs-item aria-current="page">{answer().data ? name() : at.id}</void-breadcrumbs-item>
+          </void-breadcrumbs-list>
+        </void-breadcrumbs>
+        <h1>{answer().data ? name() : at.id}</h1>
+        <void-actions>
+          <Show when={answer().data && !leaving()}>
+            <Show when={allowed('starport:write')}>
+              <Show
+                when={status().desiredState === InstallationDesiredState.STOPPED}
+                fallback={<Button onPress={() => setAsking('stop')}>Stop</Button>}
+              >
+                <Button variant="filled" onPress={() => setAsking('start')}>
+                  Start
+                </Button>
+              </Show>
+            </Show>
+            <Show when={allowed('starport:admin')}>
+              <Button color="error" onPress={() => setAsking('uninstall')}>
+                Uninstall
+              </Button>
+            </Show>
+          </Show>
+          <Button variant="ghost" onPress={reload}>
+            Refresh
+          </Button>
+        </void-actions>
+      </void-page-head>
+      <Trouble answer={answer()} reload={reload} />
+      <Show when={!answer().data && answer().loading}>
+        <Loading />
+      </Show>
+      <Show when={answer().data}>
+        <Progress seen={seen()} />
+        <void-description-list layout="grid" columns="4">
+          <dl>
+            <div>
+              <dt>State</dt>
+              <dd>
+                <State is={lifecycle(status().lifecycleState)} />
+              </dd>
+            </div>
+            <div>
+              <dt>Desired state</dt>
+              <dd>
+                <State is={desired(status().desiredState)} />
+              </dd>
+            </div>
+            <div>
+              <dt>Generation (observed / desired)</dt>
+              <dd>
+                {String(status().observedGeneration)} / {String(status().generation)}
+              </dd>
+            </div>
+            <div>
+              <dt>Active revision</dt>
+              <dd>
+                <Short value={i().activeRevisionId} />
+              </dd>
+            </div>
+          </dl>
+        </void-description-list>
+        <void-tabs
+          variant="underline"
+          prop:value={props.tab}
+          ref={on<{ value: string }>('void-change', (d) => nav.go({ view: 'installation', ...at, tab: d.value as Tab }))}
+        >
+          <void-tabs-list>
+            <void-tabs-trigger value="overview">Overview</void-tabs-trigger>
+            <void-tabs-trigger value="revisions">Revisions</void-tabs-trigger>
+            <void-tabs-trigger value="operations">Operations</void-tabs-trigger>
+            <void-tabs-trigger value="database">Database</void-tabs-trigger>
+            <void-tabs-trigger value="jobs">Jobs</void-tabs-trigger>
+          </void-tabs-list>
+          <void-tabs-content value="overview">
+            <Show when={props.tab === 'overview'}>
+              <Overview status={status()} />
+            </Show>
+          </void-tabs-content>
+          <void-tabs-content value="revisions">
+            <Show when={props.tab === 'revisions'}>
+              <Revisions of={context} />
+            </Show>
+          </void-tabs-content>
+          <void-tabs-content value="operations">
+            <Show when={props.tab === 'operations'}>
+              <Operations of={context} />
+            </Show>
+          </void-tabs-content>
+          <void-tabs-content value="database">
+            <Show when={props.tab === 'database'}>
+              <DatabaseTab of={context} />
+            </Show>
+          </void-tabs-content>
+          <void-tabs-content value="jobs">
+            <Show when={props.tab === 'jobs'}>
+              <Jobs of={context} />
+            </Show>
+          </void-tabs-content>
+        </void-tabs>
+        <Switch>
+          <Match when={asking() === 'start'}>
+            <ChangeDialog
+              of={context}
+              title={`Start ${name()}?`}
+              action="Start"
+              run={(c) => props.client.start(at, c)}
+              onClose={() => setAsking(undefined)}
+            />
+          </Match>
+          <Match when={asking() === 'stop'}>
+            <ChangeDialog
+              of={context}
+              title={`Stop ${name()}?`}
+              action="Stop"
+              color="error"
+              text="It can't be used until you start it again."
+              run={(c) => props.client.stop(at, c)}
+              onClose={() => setAsking(undefined)}
+            />
+          </Match>
+          <Match when={asking() === 'uninstall'}>
+            <ChangeDialog
+              of={context}
+              title={`Uninstall ${name()}?`}
+              action="Uninstall"
+              color="error"
+              text="This can't be undone. The database is kept."
+              field={{ label: `Type ${i().slug} to confirm`, valid: (v) => v === i().slug }}
+              run={(c) => props.client.uninstall(at, c)}
+              onClose={() => setAsking(undefined)}
+            />
+          </Match>
+        </Switch>
+      </Show>
+    </>
+  );
+}
+
+/** Asks before a change. It is for the generation that was shown when it opened. */
+export function ChangeDialog(props: {
+  of: Context;
+  title: string;
+  action: string;
+  color?: 'default' | 'error';
+  text?: string;
+  /** Something to type first. `run` gets it. */
+  field?: { label: string; helper?: string; valid: (value: string) => boolean };
+  run: (change: Change, value: string) => Promise<unknown>;
+  onClose: () => void;
+}) {
+  const [value, setValue] = createSignal('');
+  const expectedGeneration = props.of.seen.status.generation;
+  const keyFor = createKeys();
+  const typed = () => value().trim();
+  return (
+    <ActionDialog
+      title={props.title}
+      action={props.action}
+      color={props.color}
+      disabled={props.field !== undefined && !props.field.valid(typed())}
+      run={async () => {
+        try {
+          await props.run({ idempotencyKey: keyFor(typed()), expectedGeneration }, typed());
+        } catch (err) {
+          // What is shown may be old. The dialog stays, and says why.
+          if (err instanceof APIError && err.status === 409) props.of.changed();
+          throw err;
+        }
+        props.of.changed();
+      }}
+      onClose={props.onClose}
+    >
+      <Show when={props.text}>
+        <p>{props.text}</p>
+      </Show>
+      <Show when={props.field}>
+        <Text label={props.field!.label} helper={props.field!.helper} value={value()} onInput={setValue} required />
+      </Show>
+    </ActionDialog>
+  );
+}
+
+/** What is under way, or how it ended while this was open. */
+function Progress(props: { seen: Seen }) {
+  const open = () => props.seen.open;
+  const ended = () => props.seen.ended;
+  const failed = () => ended()?.state === OperationState.FAILED;
+  return (
+    <Switch>
+      <Match when={open()}>
+        <void-alert color={open()!.state === OperationState.BLOCKED ? 'warning' : 'info'}>
+          <void-alert-title>
+            {kind(open()!.kind)}: {operation(open()!.state).label.toLowerCase()}
+          </void-alert-title>
+          <void-alert-description>
+            <void-stack gap="tight">
+              <span>{open()!.error?.message || `Started ${moment(open()!.createdAt)}`}</span>
+              <void-progress indeterminate size="sm" aria-label="Operation in progress" />
+            </void-stack>
+          </void-alert-description>
+        </void-alert>
+      </Match>
+      <Match when={ended()}>
+        <void-alert color={failed() ? 'error' : 'success'}>
+          <void-alert-title>
+            {kind(ended()!.kind)}: {operation(ended()!.state).label.toLowerCase()}
+          </void-alert-title>
+          <void-alert-description>{ended()!.error?.message || `Finished ${moment(ended()!.finishedAt)}`}</void-alert-description>
+        </void-alert>
+      </Match>
+    </Switch>
+  );
+}
+
+function Overview(props: { status: InstallationStatus }) {
+  return (
+    <void-stack gap="group">
+      <void-section>
+        <void-section-head>
+          <h2>Components</h2>
+        </void-section-head>
+        <Table
+          label="Components"
+          items={props.status.components}
+          empty="No components"
+          head={
+            <>
+              <th data-stack="title">Name</th>
+              <th>Health</th>
+              <th>Revision</th>
+              <th data-align="end">Restarts</th>
+              <th>Secrets</th>
+            </>
+          }
+        >
+          {(c: ComponentStatus) => (
+            <tr>
+              <td>{c.name}</td>
+              <td>
+                <State is={health(c.health)} />
+              </td>
+              <td>
+                <Short value={c.revisionId} />
+              </td>
+              <td data-align="end">{c.restarts}</td>
+              <td>
+                <State is={c.secretsMissing ? { label: 'Missing', color: 'error' } : { label: 'OK', color: 'default' }} />
+              </td>
+            </tr>
+          )}
+        </Table>
+      </void-section>
+      <void-section>
+        <void-section-head>
+          <h2>Ingress</h2>
+        </void-section-head>
+        <Table
+          label="Ingress"
+          items={props.status.ingress}
+          empty="No ingress"
+          head={
+            <>
+              <th data-stack="title">Slot</th>
+              <th>Host</th>
+              <th>Component</th>
+              <th>Visibility</th>
+              <th>State</th>
+              <th>Upstream TLS</th>
+              <th>Checked</th>
+            </>
+          }
+        >
+          {(b: IngressBinding) => (
+            <tr>
+              <td>{b.ingressSlot}</td>
+              <td>{b.host || UNKNOWN}</td>
+              <td>
+                {b.frontComponent}:{b.frontPort}
+              </td>
+              <td>{visibility(b.visibility)}</td>
+              <td>
+                <State is={binding(b.state)} />
+              </td>
+              <td>
+                <void-row-text>
+                  <span>
+                    <State is={upstreamTLS(b)} />
+                  </span>
+                  <Show when={b.upstreamTlsServerName}>
+                    <span data-void-type="caption">
+                      {b.upstreamTlsServerName}
+                      {b.upstreamTlsInternalCaConfigured ? ' (internal CA)' : ''}
+                    </span>
+                  </Show>
+                </void-row-text>
+              </td>
+              <td>{moment(b.verifiedAt)}</td>
+            </tr>
+          )}
+        </Table>
+      </void-section>
+      <void-section>
+        <void-section-head>
+          <h2>Image pins</h2>
+        </void-section-head>
+        <Table
+          label="Image pins"
+          items={props.status.pins}
+          empty="No image pins"
+          head={
+            <>
+              <th data-stack="title">Name</th>
+              <th>Type</th>
+              <th>Purpose</th>
+              <th>State</th>
+              <th>Image</th>
+              <th>Pin</th>
+              <th>Kept until</th>
+            </>
+          }
+        >
+          {(p: PinStatus) => (
+            <tr>
+              <td>{p.name}</td>
+              <td>{pinSubject(p.subject)}</td>
+              <td>{pinPurpose(p.purpose)}</td>
+              <td>
+                <State is={pin(p.state)} />
+              </td>
+              <td>
+                <void-row-text>
+                  <span>{p.image?.factoryRepositoryId || UNKNOWN}</span>
+                  <span data-void-type="caption">
+                    <Short value={p.image?.digest ?? ''} />
+                  </span>
+                </void-row-text>
+              </td>
+              <td>{p.pinName || UNKNOWN}</td>
+              <td>{moment(p.keepUntil)}</td>
+            </tr>
+          )}
+        </Table>
+      </void-section>
+    </void-stack>
+  );
+}
+
+/** Reads a list again when something may have been added to it. */
+export function follow(of: Context, reload: () => void): void {
+  let first = true;
+  createEffect(
+    () => of.version,
+    () => {
+      if (!first) reload();
+      first = false;
+    },
+  );
+}

@@ -61,6 +61,13 @@ func (a *authority) Permissions(ctx context.Context, who domain.Principal, proje
 	return a.Store.Permissions(ctx, who, project, id)
 }
 
+func (a *authority) Projects(ctx context.Context, who domain.Principal) ([]domain.ProjectAccess, error) {
+	if a.down {
+		return nil, os.ErrDeadlineExceeded
+	}
+	return a.Store.Projects(ctx, who)
+}
+
 // service is Starport between a fake Factory and a fake Nexus, which outlive it.
 type service struct {
 	*testing.T

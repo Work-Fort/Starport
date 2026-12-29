@@ -1,0 +1,26 @@
+{
+  "backups": [
+    {
+      "backup_id": "spb_wiki0002",
+      "database_id": "spd_4f1c2a7e90b3",
+      "installation_id": "spi_wiki01",
+      "project_id": "prj_docs",
+      "state": "DATABASE_BACKUP_STATE_COMPLETED",
+      "engine_version": "17.4",
+      "size_bytes": "734003200",
+      "created_at": "2026-12-20T02:00:00Z",
+      "completed_at": "2026-12-20T02:03:00Z"
+    },
+    {
+      "backup_id": "spb_wiki0001",
+      "database_id": "spd_4f1c2a7e90b3",
+      "installation_id": "spi_wiki01",
+      "project_id": "prj_docs",
+      "state": "DATABASE_BACKUP_STATE_COMPLETED",
+      "engine_version": "17.4",
+      "size_bytes": "734003200",
+      "created_at": "2026-12-17T02:00:00Z",
+      "completed_at": "2026-12-17T02:03:00Z"
+    }
+  ]
+}

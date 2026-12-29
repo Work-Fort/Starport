@@ -59,7 +59,8 @@ func TestManifestKeepsTheContract(t *testing.T) {
 		}
 	}
 	var m commonv1.ServiceManifest
-	if err := protojson.Unmarshal(body.Bytes(), &m); err != nil {
+	// "ui" isn't in the message; those who read it skip what they don't know.
+	if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(body.Bytes(), &m); err != nil {
 		t.Fatal(err)
 	}
 	if !regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`).MatchString(m.GetIcon()) {

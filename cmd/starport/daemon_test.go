@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Starport/internal/infra/dbtest"
+	webui "github.com/Work-Fort/Starport/web"
 )
 
 // TestMain lets the test binary stand in for the daemon.
@@ -80,8 +81,12 @@ func TestDaemon(t *testing.T) {
 					t.Fatal("the daemon doesn't answer")
 				}
 			}
-			if code := status(url + "/ui/health"); code != 267 {
-				t.Errorf("/ui/health: got %d, want 267", code)
+			want := 267
+			if webui.Files() != nil {
+				want = 200
+			}
+			if code := status(url + "/ui/health"); code != want {
+				t.Errorf("/ui/health: got %d, want %d", code, want)
 			}
 			must(t, cmd.Process.Signal(syscall.SIGTERM))
 			select {

@@ -3,11 +3,13 @@
 package sqlstore
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 
 	"github.com/Work-Fort/Starport/internal/domain"
@@ -122,6 +124,32 @@ func (s *Store) Grants(ctx context.Context, who domain.Principal, project string
 		out[g.id] = append(out[g.id], g.p)
 	}
 	return out, err
+}
+
+// Projects implements domain.Authority.
+func (s *Store) Projects(ctx context.Context, who domain.Principal) ([]domain.ProjectAccess, error) {
+	grants, err := all(ctx, s.reader(), func(scan func(...any) error) (g domain.Grant, err error) {
+		return g, scan(&g.ProjectID, &g.Installation, &g.Permission)
+	}, `SELECT DISTINCT project_id, installation_id, permission FROM grants WHERE principal = ?`, who)
+	if err != nil {
+		return nil, err
+	}
+	// Sorted here: the databases don't sort text in the same way.
+	slices.SortFunc(grants, func(a, b domain.Grant) int {
+		return cmp.Or(cmp.Compare(a.ProjectID, b.ProjectID), cmp.Compare(a.Installation, b.Installation), cmp.Compare(a.Permission, b.Permission))
+	})
+	var out []domain.ProjectAccess
+	for _, g := range grants {
+		if len(out) == 0 || out[len(out)-1].ProjectID != g.ProjectID {
+			out = append(out, domain.ProjectAccess{ProjectID: g.ProjectID, InstallationGrants: map[domain.InstallationID][]domain.Permission{}})
+		}
+		if p := &out[len(out)-1]; g.Installation == "" {
+			p.Permissions = append(p.Permissions, g.Permission)
+		} else {
+			p.InstallationGrants[g.Installation] = append(p.InstallationGrants[g.Installation], g.Permission)
+		}
+	}
+	return slices.DeleteFunc(out, func(p domain.ProjectAccess) bool { return !p.MayRead() }), nil
 }
 
 // SlotsInUse implements domain.IngressStore.

@@ -276,6 +276,15 @@ func (s *Service) status(ctx context.Context, i domain.Installation) (out Status
 	return out, err
 }
 
+// Projects returns the projects in which who may read something.
+func (s *Service) Projects(ctx context.Context, who domain.Principal) ([]domain.ProjectAccess, error) {
+	if who == "" {
+		return nil, domain.ErrUnauthenticated
+	}
+	found, err := s.authority.Projects(ctx, who)
+	return found, unavailable(err)
+}
+
 // Installations returns a page of those in the project that who may read.
 func (s *Service) Installations(ctx context.Context, who domain.Principal, project string, uninstalled bool, after domain.Cursor, limit int) ([]Status, error) {
 	grants, err := s.authority.Grants(ctx, who, project)

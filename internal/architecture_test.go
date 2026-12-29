@@ -65,6 +65,11 @@ func broken(dir, imp string, test bool) string {
 			return "belongs behind a port"
 		}
 		return ""
+	case dir == "web": // only holds the built files
+		if thirdParty {
+			return "is not needed to embed files"
+		}
+		return outside()
 	case dir == "internal" && test && !thirdParty:
 		return outside()
 	}
@@ -112,7 +117,7 @@ func TestNothingGoesAroundThePorts(t *testing.T) {
 	for _, w := range wrong {
 		t.Error(w)
 	}
-	for _, dir := range []string{"cmd/starport", "cmd/starport-pg", "internal/app", "internal/config", "internal/domain", "internal/infra/factory", "internal/infra/httpapi", "internal/infra/mtls", "internal/infra/nexus", "internal/infra/peer", "internal/infra/pgentry", "internal/infra/sqlstore", "internal/infra/stepca"} {
+	for _, dir := range []string{"cmd/starport", "cmd/starport-pg", "internal/app", "internal/config", "internal/domain", "internal/infra/factory", "internal/infra/httpapi", "internal/infra/mtls", "internal/infra/nexus", "internal/infra/peer", "internal/infra/pgentry", "internal/infra/sqlstore", "internal/infra/stepca", "web"} {
 		if !dirs[dir] {
 			t.Errorf("found no code in %s: were its rules left behind?", dir)
 		}
@@ -131,6 +136,8 @@ func TestTheScanFindsViolations(t *testing.T) {
 		"internal/infra/a/a.go":           `import alias "` + module + `/internal/infra/b"`,
 		"cmd/starport/driver.go":          `import _ "modernc.org/sqlite"`,
 		"pkg/helper.go":                   `import "fmt"`,
+		"web/app.go":                      `import "` + module + `/internal/app"`,
+		"web/config.go":                   `import "github.com/spf13/viper"`,
 	}
 	good := map[string]string{
 		"internal/domain/types.go": `import "time"`,
