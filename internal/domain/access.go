@@ -48,6 +48,29 @@ type Grant struct {
 	Permission   Permission     `json:"permission"`
 }
 
+// ProjectAccess is what a principal may do in a project.
+type ProjectAccess struct {
+	ProjectID string
+	// Permissions are those on the whole project, sorted.
+	Permissions []Permission
+	// InstallationGrants are those on single installations, sorted.
+	InstallationGrants map[InstallationID][]Permission
+}
+
+// MayRead reports whether any of the permissions, on whatever, allows to read.
+func (a ProjectAccess) MayRead() bool {
+	read := func(p Permission) bool { return p.Includes(PermissionRead) }
+	if slices.ContainsFunc(a.Permissions, read) {
+		return true
+	}
+	for _, have := range a.InstallationGrants {
+		if slices.ContainsFunc(have, read) {
+			return true
+		}
+	}
+	return false
+}
+
 // SecretGrant lets a principal give a secret to an installation.
 type SecretGrant struct {
 	Principal Principal `json:"principal"`

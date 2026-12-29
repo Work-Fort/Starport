@@ -1,0 +1,302 @@
+// SPDX-License-Identifier: Apache-2.0
+// The Void components aren't loaded here: their events are sent by hand. The
+// answers are the fixtures of the verifier, unless a test says otherwise.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { manifest, mount, unmount } from '../src/index';
+
+const files = import.meta.glob<any>('../public/**/*.json', { eager: true, import: 'default' });
+const read = (file: string) => files[`../public/${file}`];
+const declared = read('mfe-verify.json') as { fixtures: { path: string; file: string }[] };
+const fixture = (file: string) => read(`mfe-verify/fixtures/${file}.json`);
+
+const WIKI = '/projects/prj_docs/installations/spi_wiki01';
+
+interface Call {
+  method: string;
+  path: string;
+  body: any;
+}
+
+let el: HTMLElement;
+let calls: Call[];
+/** What a test answers instead of a fixture. */
+let instead: (call: Call) => unknown;
+
+const settle = () => vi.advanceTimersByTimeAsync(50);
+const text = () => el.textContent!.replace(/\s+/g, ' ');
+const changes = () => calls.filter((c) => c.method !== 'GET');
+const dialog = () => el.querySelector('void-dialog');
+const send = (on: Element, type: string, detail?: unknown) => {
+  on.dispatchEvent(new CustomEvent(type, { detail, bubbles: true, cancelable: true }));
+  return settle();
+};
+const buttons = (name: string, within: Element = el) =>
+  [...within.querySelectorAll('void-button')].filter((b) => (b.getAttribute('aria-label') ?? b.textContent!.trim()) === name);
+const press = (name: string, within?: Element) => {
+  const [found] = buttons(name, within);
+  if (!found) throw new Error(`no button ${name} in ${text()}`);
+  return send(found, 'void-click');
+};
+const submit = () => send(dialog()!.querySelector('form')!, 'submit');
+const type = (value: string, within: Element = dialog()!) => send(within.querySelector('void-input')!, 'void-input', { value });
+const go = (tab: string) => send(el.querySelector('void-tabs')!, 'void-change', { value: tab });
+
+async function open(route = '') {
+  mount(el, { fort: 'home', apiBase: '/forts/home/api/starport', connected: true, route: `/forts/home/starport${route}` });
+  await settle();
+}
+/** Gives everyone these permissions on the project of the wiki. */
+const as = (...permissions: string[]) => {
+  instead = ({ path }) =>
+    path === '/projects' ? { principal: 'user:ann', projects: [{ project_id: 'prj_docs', permissions, installation_grants: {} }] } : undefined;
+};
+
+beforeEach(() => {
+  vi.useFakeTimers({ now: Date.parse('2026-12-21T12:00:00Z') });
+  el = document.body.appendChild(document.createElement('div'));
+  calls = [];
+  instead = () => undefined;
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    expect(url).toMatch(/^\/forts\/home\/api\/starport\/api\/v1\/projects/);
+    expect(Object.keys(init.headers!)).not.toContain('Authorization');
+    const full = url.replace('/forts/home/api/starport', '');
+    const call = { method: init.method!, path: full.replace('/api/v1', ''), body: init.body ? JSON.parse(init.body as string) : undefined };
+    calls.push(call);
+    const own = instead(call);
+    const known = declared.fixtures.find((f) => f.path === full.split('?')[0]);
+    const got = own ?? (call.method === 'GET' && known ? read(`mfe-verify/fixtures/${known.file}`) : [404, { code: 'STARPORT_ERROR_CODE_NOT_FOUND', message: 'There is no such thing.' }]);
+    const [status, body] = Array.isArray(got) ? got : [200, got];
+    return new Response(JSON.stringify(body), { status });
+  });
+});
+
+afterEach(() => {
+  unmount(el);
+  el.remove();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+  window.history.replaceState(null, '', '/');
+});
+
+describe('the module', () => {
+  it('says the same as /ui/health', () => {
+    expect(manifest).toEqual({ name: 'starport', label: 'Starport', route: '/starport', display: 'nav', icon: 'rocket' });
+  });
+
+  it('leaves nothing behind', async () => {
+    await open(WIKI);
+    unmount(el);
+    const before = calls.length;
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(calls.length).toBe(before);
+    expect(el.childElementCount).toBe(0);
+    unmount(el); // harmless
+  });
+
+  it('keeps the address, and follows it', async () => {
+    await open();
+    el.querySelector<HTMLElement>('tbody a')!.click();
+    await settle();
+    expect(window.location.pathname).toMatch(/^\/forts\/home\/starport\/projects\/prj_(docs|web)\/installations\//);
+    window.history.pushState(null, '', `/forts/home/starport${WIKI}?tab=jobs`);
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    await settle();
+    expect(text()).toContain('Migration');
+    await go('revisions');
+    expect(window.location.search).toBe('?tab=revisions');
+    window.dispatchEvent(new CustomEvent('workfort:deep-link', { detail: { serviceRoute: '/other', path: '/starport' } }));
+    await settle();
+    expect(el.querySelector('void-tabs')).not.toBeNull();
+    window.dispatchEvent(new CustomEvent('workfort:deep-link', { detail: { serviceRoute: '/starport', path: '/starport' } }));
+    await settle();
+    expect(el.querySelector('h1')!.textContent).toBe('Installations');
+  });
+});
+
+describe('the installations', () => {
+  it('are those of all projects', async () => {
+    await open();
+    const rows = [...el.querySelectorAll('tbody tr')].map((r) => r.textContent);
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toContain('Company blog');
+    expect(rows[0]).toContain('Stopped');
+    expect(rows[1]).toContain('Team wiki');
+    expect(rows[1]).toContain('Running');
+  });
+
+  it('can be searched, and narrowed down to a project', async () => {
+    await open();
+    await type('wiki', el);
+    expect(el.querySelectorAll('tbody tr')).toHaveLength(1);
+    await type('nothing like it', el);
+    expect(text()).toContain('No installations match');
+    await type('', el);
+    const select = el.querySelector('select')!;
+    select.value = 'prj_web';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+    expect(el.querySelectorAll('tbody tr')).toHaveLength(1);
+    expect([...select.options].map((o) => o.value)).toEqual(['', 'prj_docs', 'prj_web']);
+    await send(el.querySelector('void-switch')!, 'void-change', { checked: true });
+    expect(calls.some((c) => c.path.startsWith('/projects/prj_web/') && c.path.includes('include_uninstalled=true'))).toBe(true);
+  });
+
+  it('show what is under way', async () => {
+    instead = ({ path }) => (path.endsWith('spi_wiki01/status') ? { ...fixture('wiki-status'), current_operation_id: 'spo_9' } : undefined);
+    await open();
+    expect(text()).toContain('In progress');
+  });
+
+  it('say why there are none', async () => {
+    instead = ({ path }) => (path === '/projects' ? { principal: 'user:ann', projects: [] } : undefined);
+    await open();
+    expect(text()).toContain('No projects');
+    unmount(el);
+    instead = () => [401, { code: 'STARPORT_ERROR_CODE_UNAUTHENTICATED', message: 'Sign in with a valid token.' }];
+    await open();
+    expect(text()).toContain('Not signed in');
+    instead = () => undefined;
+    await press('Try again');
+    expect(text()).toContain('Team wiki');
+  });
+
+  it('are shown without a project that gives no answer', async () => {
+    instead = ({ path }) => (path.startsWith('/projects/prj_web/') ? [503, {}] : undefined);
+    await open();
+    expect(text()).toContain("Some projects can't be shown");
+    expect(text()).toContain('Team wiki');
+  });
+});
+
+describe('an installation', () => {
+  it('shows its parts', async () => {
+    await open(WIKI);
+    for (const want of ['Team wiki', '3 / 3', 'Healthy', 'wiki.example.com', 'Verified', 'wiki.apps.example.com (internal CA)', 'repo_postgres', 'Rollback']) expect(text()).toContain(want);
+    await go('operations');
+    expect(text()).toContain("A component didn't become ready in time.");
+    await go('jobs');
+    expect(text()).toContain('migrate');
+    await go('database');
+    for (const want of ['20 GiB', 'drv_wiki_data_1', 'drv_wiki_data_2', 'v2', '700 MiB']) expect(text()).toContain(want);
+    expect(text()).toMatch(/Last verified restore.*Dec 18, 2026/);
+  });
+
+  it('offers only what the caller may do', async () => {
+    const offered = async (tab: string) => {
+      await go(tab);
+      return [...el.querySelectorAll('void-button')].map((b) => b.textContent!.trim()).filter((b) => b !== 'Refresh');
+    };
+    as('starport:read');
+    await open(WIKI);
+    for (const tab of ['revisions', 'database']) expect(await offered(tab)).toEqual([]);
+    unmount(el);
+    as('starport:write');
+    await open(WIKI);
+    expect(await offered('revisions')).toEqual(['Stop', 'Roll back']);
+    expect(await offered('database')).toEqual(['Stop', 'Create backup']);
+    unmount(el);
+    as('starport:admin');
+    await open(WIKI);
+    expect(await offered('database')).toEqual(['Stop', 'Uninstall', 'Rotate credentials', 'Create backup', 'Restore', 'Restore']);
+  });
+
+  it('is stopped once that is confirmed, and followed until then', async () => {
+    let state = 'RUNNING';
+    let busy = false;
+    const operation = () => ({ operation_id: 'spo_9', kind: 'OPERATION_KIND_STOP', state: `OPERATION_STATE_${state}`, created_at: '2026-12-21T12:00:00Z', finished_at: '2026-12-21T12:01:00Z' });
+    instead = ({ method, path }) => {
+      if (method === 'POST') {
+        busy = true;
+        return [202, operation()];
+      }
+      if (path.endsWith('/status')) return { ...fixture('wiki-status'), ...(busy ? { current_operation_id: 'spo_9' } : {}) };
+      if (path.endsWith('/operations/spo_9')) return operation();
+      return undefined;
+    };
+    await open(WIKI);
+    await press('Stop');
+    expect(changes()).toEqual([]);
+    await submit();
+    expect(dialog()).toBeNull();
+    expect(changes()).toEqual([{ method: 'POST', path: `${WIKI}/stop`, body: { idempotency_key: expect.stringMatching(/^[0-9a-f-]{36}$/), expected_generation: '3' } }]);
+    expect(text()).toContain('Stop: running');
+    const before = calls.length;
+    await vi.advanceTimersByTimeAsync(3_100);
+    expect(calls.length).toBeGreaterThan(before);
+    busy = false;
+    state = 'SUCCEEDED';
+    await vi.advanceTimersByTimeAsync(3_100);
+    expect(text()).toContain('Stop: succeeded');
+    expect(el.querySelector('void-progress')).toBeNull();
+    const after = calls.length;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(calls.length).toBe(after); // it isn't in a hurry any more
+  });
+
+  it('is only uninstalled when its slug is typed', async () => {
+    instead = ({ method }) => (method === 'POST' ? [202, { operation_id: 'spo_9' }] : undefined);
+    await open(WIKI);
+    await press('Uninstall');
+    await type('wik');
+    await submit();
+    expect(changes()).toEqual([]);
+    await type('wiki');
+    await submit();
+    expect(changes().map((c) => c.path)).toEqual([`${WIKI}/uninstall`]);
+  });
+
+  it('keeps a dialog open that was refused, and repeats it with the same key', async () => {
+    let refusal: unknown = [409, { code: 'STARPORT_ERROR_CODE_OPERATION_IN_PROGRESS', message: 'x', operation_id: 'spo_1' }];
+    instead = ({ method }) => (method === 'POST' ? refusal : undefined);
+    await open(`${WIKI}?tab=revisions`);
+    await press('Roll back to revision 1');
+    await submit();
+    expect(dialog()!.textContent).toContain('still running');
+    refusal = [202, { operation_id: 'spo_2' }];
+    await submit();
+    expect(dialog()).toBeNull();
+    const [first, second] = changes();
+    expect(first!.body).toMatchObject({ revision_id: 'spr_wiki0001', expected_generation: '3' });
+    expect(second!.body).toEqual(first!.body);
+  });
+
+  it('has a database that can be backed up, restored and given a new password', async () => {
+    instead = ({ method }) => (method === 'POST' ? [202, { operation_id: 'spo_9' }] : undefined);
+    await open(`${WIKI}?tab=database`);
+    await press('Create backup');
+    await submit();
+    await press('Restore spb_wiki0001');
+    await type('Not A Name');
+    await submit();
+    await type('data-3');
+    await submit();
+    await press('Rotate credentials');
+    await type('v2'); // the present one
+    await submit();
+    await type('v3');
+    await submit();
+    expect(changes().map(({ path, body: { idempotency_key: _, ...body } }) => [path, body])).toEqual([
+      [`${WIKI}/database/backups`, { expected_generation: '3' }],
+      [`${WIKI}/database/restore`, { expected_generation: '3', backup_id: 'spb_wiki0001', target_name: 'data-3' }],
+      [`${WIKI}/database/rotate-credentials`, { expected_generation: '3', credential_version: 'v3' }],
+    ]);
+  });
+
+  it('turns the pages of a list', async () => {
+    instead = ({ path }) => {
+      if (!path.startsWith(`${WIKI}/operations?`)) return undefined;
+      return path.includes('page_token=t2') ? { operations: [] } : { ...fixture('wiki-operations'), next_page_token: 't2' };
+    };
+    await open(`${WIKI}?tab=operations`);
+    await send(el.querySelector('void-pagination')!, 'void-change', { value: 2 });
+    expect(text()).toContain('No operations');
+    await send(el.querySelector('void-pagination')!, 'void-change', { value: 1 });
+    expect(text()).toContain('Database restore');
+  });
+
+  it('may not be there', async () => {
+    await open('/projects/prj_docs/installations/spi_none');
+    expect(text()).toContain('Not found');
+    expect(buttons('Stop')).toEqual([]);
+  });
+});

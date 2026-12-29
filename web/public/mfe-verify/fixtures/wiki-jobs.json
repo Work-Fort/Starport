@@ -1,0 +1,29 @@
+{
+  "job_runs": [
+    {
+      "job_run_id": "spj_wiki0001",
+      "installation_id": "spi_wiki01",
+      "project_id": "prj_docs",
+      "purpose": "ONE_SHOT_JOB_PURPOSE_PRE_SWITCH_MIGRATION",
+      "operation_id": "spo_wiki0003",
+      "spec": {
+        "name": "migrate",
+        "image": {
+          "factory_repository_id": "repo_wiki",
+          "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      },
+      "generation": "3",
+      "state": "ONE_SHOT_JOB_STATE_SUCCEEDED",
+      "exit_code": 0,
+      "created_at": "2026-12-12T09:00:00Z",
+      "started_at": "2026-12-12T09:00:05Z",
+      "finished_at": "2026-12-12T09:00:40Z",
+      "created_by": {
+        "id": "ann",
+        "kind": "user",
+        "subject": "ann"
+      }
+    }
+  ]
+}

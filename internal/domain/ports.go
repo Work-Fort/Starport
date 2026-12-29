@@ -25,6 +25,9 @@ type Authority interface {
 	// Grants returns all permissions in a project by installation. Those on the
 	// whole project are under "".
 	Grants(ctx context.Context, who Principal, project string) (map[InstallationID][]Permission, error)
+	// Projects returns what who may do in each project where who may read something,
+	// by project ID.
+	Projects(ctx context.Context, who Principal) ([]ProjectAccess, error)
 }
 
 // EnrollmentReader reads what operators allow.

@@ -66,6 +66,14 @@ jobs:
           done
           docker logs starport
           exit 1
+      - name: Check that it has the web UI
+        run: |
+          code=$(curl -sS -o health.json -w '%{http_code}' http://127.0.0.1:17500/ui/health)
+          cat health.json
+          test "$code" = 200
+          grep -q '"icon":"rocket"' health.json
+          code=$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:17500/ui/remoteEntry.js)
+          test "$code" = 200
 
   postgres-image:
     name: PostgreSQL ${{ matrix.major }} image

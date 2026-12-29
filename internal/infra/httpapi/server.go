@@ -4,10 +4,11 @@
 package httpapi
 
 import (
-	"bytes"
 	"encoding/json"
+	"io/fs"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
 
 	commonv1 "github.com/Work-Fort/Proto/gen/go/workfort/common/v1"
@@ -35,6 +36,8 @@ type API struct {
 	// Upstream signs for the nodes that Nodes names. Without Nodes it isn't served.
 	Upstream *app.UpstreamTLS
 	Nodes    map[domain.Principal]string
+	// UI has the files of the web UI. It is nil if there is none.
+	UI fs.FS
 }
 
 // Identify says who sent a request.
@@ -58,7 +61,8 @@ func (a *API) CertificateServer(addr string, identify Identify) *http.Server {
 func (a *API) server(addr string, identify Identify, more func(*http.ServeMux)) *http.Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/health", a.health)
-	mux.HandleFunc("GET /ui/health", a.manifest)
+	a.uiRoutes(mux)
+	a.projects(mux, identify)
 	a.installations(mux, identify)
 	more(mux)
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { writeError(w, http.StatusNotFound, "not found") })
@@ -82,32 +86,44 @@ func (a *API) health(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
-func (a *API) manifest(w http.ResponseWriter, r *http.Request) {
-	code, status := statusHeadless, "ok"
+// manifest tells Pylon about the service. hash is that of the web UI, "" without one.
+func (a *API) manifest(w http.ResponseWriter, r *http.Request, hash string) {
+	code, status := http.StatusOK, "ok"
+	if hash == "" {
+		code = statusHeadless
+	}
 	if !a.Health.OK(r.Context()) {
 		code, status = http.StatusServiceUnavailable, "unhealthy"
 	}
-	body, err := protojson.MarshalOptions{UseProtoNames: true, EmitDefaultValues: true}.Marshal(&commonv1.ServiceManifest{
+	m := &commonv1.ServiceManifest{
 		Name: "starport", Label: "Starport", Route: "/starport", Display: "nav", Icon: "rocket",
 		Version: &a.Version, Status: &status,
-	})
-	var compact bytes.Buffer // protojson varies its whitespace on purpose
-	if err == nil {
-		err = json.Compact(&compact, body)
 	}
+	if hash != "" {
+		m.UiHash = &hash
+	}
+	body, err := protojson.MarshalOptions{UseProtoNames: true, EmitDefaultValues: true}.Marshal(m)
+	fields := map[string]json.RawMessage{}
+	if err == nil {
+		err = json.Unmarshal(body, &fields)
+	}
+	fields["ui"] = json.RawMessage(strconv.FormatBool(hash != "")) // not in the message
 	if err != nil {
 		slog.Error("encode the manifest", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	writeJSON(w, code, json.RawMessage(compact.Bytes()))
+	writeJSON(w, code, fields)
 }
 
 func writeError(w http.ResponseWriter, code int, msg string) {
 	writeJSON(w, code, map[string]string{"error": msg})
 }
 
-func writeJSON(w http.ResponseWriter, code int, v any) {
+func writeJSON(w http.ResponseWriter, code int, v any) { writeCached(w, code, "no-store", v) }
+
+// writeCached also says how long the answer may be kept.
+func writeCached(w http.ResponseWriter, code int, cache string, v any) {
 	body, err := json.Marshal(v)
 	if err != nil {
 		slog.Error("encode response", "err", err)
@@ -115,7 +131,7 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Cache-Control", cache)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(code)
 	_, _ = w.Write(body) // the caller may be gone

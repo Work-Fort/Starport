@@ -1,0 +1,188 @@
+{
+  "version": 1,
+  "fixtures": [
+    {
+      "path": "/api/v1/projects",
+      "file": "projects.json"
+    },
+    {
+      "path": "/api/v1/projects/prj_docs/installations",
+      "file": "installations-docs.json"
+    },
+    {
+      "path": "/api/v1/projects/prj_web/installations",
+      "file": "installations-web.json"
+    },
+    {
+      "path": "/api/v1/projects/prj_docs/installations/spi_wiki01",
+      "file": "wiki.json"
+    },
+    {
+      "path": "/api/v1/projects/prj_docs/installations/spi_wiki01/status",
+      "file": "wiki-status.json"
+    },
+    {
+      "path": "/api/v1/projects/prj_docs/installations/spi_wiki01/revisions",
+      "file": "wiki-revisions.json"
+    },
+    {
+      "path": "/api/v1/projects/prj_docs/installations/spi_wiki01/operations",
+      "file": "wiki-operations.json"
+    },
+    {
+      "path": "/api/v1/projects/prj_docs/installations/spi_wiki01/database/backups",
+      "file": "wiki-backups.json"
+    },
+    {
+      "path": "/api/v1/projects/prj_docs/installations/spi_wiki01/jobs",
+      "file": "wiki-jobs.json"
+    },
+    {
+      "path": "/api/v1/projects/prj_web/installations/spi_blog01",
+      "file": "blog.json"
+    },
+    {
+      "path": "/api/v1/projects/prj_web/installations/spi_blog01/status",
+      "file": "blog-status.json"
+    }
+  ],
+  "journeys": [
+    {
+      "id": "open-installation",
+      "steps": [
+        {
+          "action": "open",
+          "route": "/"
+        },
+        {
+          "action": "expect_visible",
+          "target": {
+            "role": "heading",
+            "name": "Installations"
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "link",
+            "name": "Team wiki"
+          }
+        },
+        {
+          "action": "expect_visible",
+          "target": {
+            "role": "heading",
+            "name": "Team wiki"
+          }
+        },
+        {
+          "action": "expect_visible",
+          "target": {
+            "role": "heading",
+            "name": "Components"
+          }
+        }
+      ]
+    },
+    {
+      "id": "tabs",
+      "steps": [
+        {
+          "action": "open",
+          "route": "/projects/prj_docs/installations/spi_wiki01"
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "tab",
+            "name": "Revisions"
+          }
+        },
+        {
+          "action": "expect_visible",
+          "target": {
+            "role": "button",
+            "name": "Roll back to revision 1"
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "tab",
+            "name": "Operations"
+          }
+        },
+        {
+          "action": "expect_visible",
+          "target": {
+            "text": "Database restore"
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "tab",
+            "name": "Database"
+          }
+        },
+        {
+          "action": "expect_visible",
+          "target": {
+            "role": "heading",
+            "name": "Backups"
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "tab",
+            "name": "Jobs"
+          }
+        },
+        {
+          "action": "expect_visible",
+          "target": {
+            "text": "Migration"
+          }
+        }
+      ]
+    },
+    {
+      "id": "confirm-uninstall",
+      "steps": [
+        {
+          "action": "open",
+          "route": "/projects/prj_docs/installations/spi_wiki01"
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Uninstall"
+          }
+        },
+        {
+          "action": "expect_visible",
+          "target": {
+            "role": "dialog",
+            "name": "Uninstall Team wiki?"
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Cancel"
+          }
+        },
+        {
+          "action": "expect_hidden",
+          "target": {
+            "role": "dialog",
+            "name": "Uninstall Team wiki?"
+          }
+        }
+      ]
+    }
+  ]
+}

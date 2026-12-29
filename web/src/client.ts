@@ -1,0 +1,206 @@
+// SPDX-License-Identifier: Apache-2.0
+import { create, type DescMessage, type MessageInitShape, type MessageShape } from '@bufbuild/protobuf';
+import {
+  CreateDatabaseBackupRequestSchema,
+  fromWireJson,
+  InstallationSchema,
+  InstallationStatusSchema,
+  ListDatabaseBackupsResponseSchema,
+  ListInstallationsResponseSchema,
+  ListOneShotJobRunsResponseSchema,
+  ListOperationsResponseSchema,
+  ListReleaseRevisionsResponseSchema,
+  OperationSchema,
+  RestoreDatabaseRequestSchema,
+  RollbackRequestSchema,
+  RotateDatabaseCredentialsRequestSchema,
+  StarportErrorCode,
+  StarportErrorSchema,
+  StartInstallationRequestSchema,
+  StopInstallationRequestSchema,
+  toWireJson,
+  UninstallInstallationRequestSchema,
+  type DatabaseBackup,
+  type Installation,
+  type OneShotJobRun,
+  type Operation,
+  type ReleaseRevision,
+} from '@workfort/proto';
+import type { ProjectAccess } from './permissions';
+
+/** An answer that isn't the one asked for. Its status is 0 when none came at all. */
+export class APIError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+    readonly code = StarportErrorCode.UNSPECIFIED,
+    /** What the service calls the field of the request that is wrong, or "". */
+    readonly field = '',
+  ) {
+    super(message);
+    this.name = 'APIError';
+  }
+
+  /** The service said nothing about the question, so what it said before may still hold. */
+  get unreachable(): boolean {
+    return this.status === 0 || this.status >= 500;
+  }
+}
+
+export interface Projects {
+  principal: string;
+  projects: ProjectAccess[];
+}
+
+export interface PageRequest {
+  token: string;
+  size: number;
+}
+
+export interface Page<T> {
+  items: T[];
+  next: string;
+}
+
+/** An installation, by its project and ID. */
+export interface Ref {
+  project: string;
+  id: string;
+}
+
+/** What every change says: its key, and the generation that the user saw. */
+export interface Change {
+  idempotencyKey: string;
+  expectedGeneration: bigint;
+}
+
+/** Longer than answers take; a request that hangs is a lost connection. */
+const TIMEOUT = 30_000;
+
+export type Client = ReturnType<typeof createClient>;
+
+export function createClient(apiBase: string) {
+  const base = `${apiBase.replace(/\/+$/, '')}/api/v1/projects`;
+
+  async function call(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<unknown> {
+    let response: Response;
+    let text: string;
+    try {
+      const limit = AbortSignal.timeout(TIMEOUT);
+      response = await fetch(base + path, {
+        method,
+        headers: { Accept: 'application/json', ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+        body: body === undefined ? undefined : JSON.stringify(body),
+        credentials: 'same-origin', // Scope's proxy signs the user in
+        signal: signal ? AbortSignal.any([signal, limit]) : limit,
+      });
+      text = await response.text();
+    } catch (err) {
+      throw new APIError(0, err instanceof Error ? err.message : 'no answer');
+    }
+    let answer: unknown;
+    try {
+      answer = JSON.parse(text);
+    } catch {
+      throw new APIError(response.ok ? 502 : response.status, response.statusText || 'the answer is not JSON');
+    }
+    if (!response.ok) {
+      let message = '';
+      let code = StarportErrorCode.UNSPECIFIED;
+      let field = '';
+      try {
+        ({ message, code, field } = fromWireJson(StarportErrorSchema, answer as never));
+      } catch {
+        // Not from Starport, but from a proxy before it.
+      }
+      throw new APIError(response.status, message || response.statusText || `status ${response.status}`, code, field);
+    }
+    return answer;
+  }
+
+  async function ask<D extends DescMessage>(schema: D, path: string, signal?: AbortSignal): Promise<MessageShape<D>> {
+    return fromWireJson(schema, (await call('GET', path, undefined, signal)) as never);
+  }
+  async function change<D extends DescMessage>(r: Ref, path: string, schema: D, body: MessageInitShape<D>): Promise<Operation> {
+    return fromWireJson(OperationSchema, (await call('POST', one(r) + path, toWireJson(schema, create(schema, body)))) as never);
+  }
+  const all = (project: string) => `/${encodeURIComponent(project)}/installations`;
+  const one = (r: Ref) => `${all(r.project)}/${encodeURIComponent(r.id)}`;
+  const paged = (path: string, page: PageRequest, more: Record<string, string> = {}) => {
+    const q = new URLSearchParams({ ...more, page_size: String(page.size) });
+    if (page.token) q.set('page_token', page.token);
+    return `${path}?${q}`;
+  };
+
+  return {
+    projects: async (signal?: AbortSignal): Promise<Projects> => {
+      const answer = (await call('GET', '', undefined, signal)) as Partial<Projects>;
+      return {
+        principal: answer.principal ?? '',
+        projects: (answer.projects ?? []).map((p) => ({
+          project_id: p.project_id,
+          permissions: p.permissions ?? [],
+          installation_grants: p.installation_grants ?? {},
+        })),
+      };
+    },
+    installations: async (project: string, uninstalled: boolean, page: PageRequest, signal?: AbortSignal): Promise<Page<Installation>> => {
+      const m = await ask(ListInstallationsResponseSchema, paged(all(project), page, uninstalled ? { include_uninstalled: 'true' } : {}), signal);
+      return { items: m.installations, next: m.nextPageToken };
+    },
+    installation: (r: Ref, signal?: AbortSignal) => ask(InstallationSchema, one(r), signal),
+    status: (r: Ref, signal?: AbortSignal) => ask(InstallationStatusSchema, `${one(r)}/status`, signal),
+    operation: (r: Ref, operation: string, signal?: AbortSignal) =>
+      ask(OperationSchema, `${one(r)}/operations/${encodeURIComponent(operation)}`, signal),
+    revisions: async (r: Ref, page: PageRequest, signal?: AbortSignal): Promise<Page<ReleaseRevision>> => {
+      const m = await ask(ListReleaseRevisionsResponseSchema, paged(`${one(r)}/revisions`, page), signal);
+      return { items: m.revisions, next: m.nextPageToken };
+    },
+    operations: async (r: Ref, page: PageRequest, signal?: AbortSignal): Promise<Page<Operation>> => {
+      const m = await ask(ListOperationsResponseSchema, paged(`${one(r)}/operations`, page), signal);
+      return { items: m.operations, next: m.nextPageToken };
+    },
+    backups: async (r: Ref, page: PageRequest, signal?: AbortSignal): Promise<Page<DatabaseBackup>> => {
+      const m = await ask(ListDatabaseBackupsResponseSchema, paged(`${one(r)}/database/backups`, page), signal);
+      return { items: m.backups, next: m.nextPageToken };
+    },
+    jobs: async (r: Ref, page: PageRequest, signal?: AbortSignal): Promise<Page<OneShotJobRun>> => {
+      const m = await ask(ListOneShotJobRunsResponseSchema, paged(`${one(r)}/jobs`, page), signal);
+      return { items: m.jobRuns, next: m.nextPageToken };
+    },
+
+    start: (r: Ref, c: Change) => change(r, '/start', StartInstallationRequestSchema, c),
+    stop: (r: Ref, c: Change) => change(r, '/stop', StopInstallationRequestSchema, c),
+    uninstall: (r: Ref, c: Change) => change(r, '/uninstall', UninstallInstallationRequestSchema, c),
+    rollback: (r: Ref, c: Change, revisionId: string) => change(r, '/rollbacks', RollbackRequestSchema, { ...c, revisionId }),
+    backUp: (r: Ref, c: Change) => change(r, '/database/backups', CreateDatabaseBackupRequestSchema, c),
+    /** The new drive is as large as the one that was backed up. */
+    restore: (r: Ref, c: Change, backupId: string, targetName: string) =>
+      change(r, '/database/restore', RestoreDatabaseRequestSchema, { ...c, backupId, targetName }),
+    rotate: (r: Ref, c: Change, credentialVersion: string) =>
+      change(r, '/database/rotate-credentials', RotateDatabaseCredentialsRequestSchema, { ...c, credentialVersion }),
+  };
+}
+
+function uuid(): string {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  // Browsers leave it out of pages without HTTPS.
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6]! & 0x0f) | 0x40;
+  b[8] = (b[8]! & 0x3f) | 0x80;
+  const hex = [...b].map((v) => v.toString(16).padStart(2, '0')).join('');
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+}
+
+/**
+ * The keys of one dialog. Trying the same again has the same key, so that it
+ * happens once even if the first answer got lost. Something else has another.
+ */
+export function createKeys(): (request?: string) => string {
+  const keys = new Map<string, string>();
+  return (request = '') => {
+    const key = keys.get(request) ?? uuid();
+    keys.set(request, key);
+    return key;
+  };
+}

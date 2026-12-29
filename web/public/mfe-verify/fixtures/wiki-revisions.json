@@ -1,0 +1,64 @@
+{
+  "revisions": [
+    {
+      "revision_id": "spr_wiki0002",
+      "installation_id": "spi_wiki01",
+      "project_id": "prj_docs",
+      "sequence": "2",
+      "created_at": "2026-12-12T09:00:00Z",
+      "created_by": {
+        "id": "ann",
+        "kind": "user",
+        "subject": "ann"
+      },
+      "components": [
+        {
+          "name": "web",
+          "role": "COMPONENT_ROLE_FRONT",
+          "image": {
+            "factory_repository_id": "repo_wiki",
+            "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        },
+        {
+          "name": "worker",
+          "role": "COMPONENT_ROLE_WORKER",
+          "image": {
+            "factory_repository_id": "repo_wiki",
+            "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        }
+      ]
+    },
+    {
+      "revision_id": "spr_wiki0001",
+      "installation_id": "spi_wiki01",
+      "project_id": "prj_docs",
+      "sequence": "1",
+      "created_at": "2026-12-06T09:00:00Z",
+      "created_by": {
+        "id": "ann",
+        "kind": "user",
+        "subject": "ann"
+      },
+      "components": [
+        {
+          "name": "web",
+          "role": "COMPONENT_ROLE_FRONT",
+          "image": {
+            "factory_repository_id": "repo_wiki",
+            "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          }
+        },
+        {
+          "name": "worker",
+          "role": "COMPONENT_ROLE_WORKER",
+          "image": {
+            "factory_repository_id": "repo_wiki",
+            "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          }
+        }
+      ]
+    }
+  ]
+}

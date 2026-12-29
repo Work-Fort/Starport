@@ -1,0 +1,19 @@
+{
+  "principal": "user:ann",
+  "projects": [
+    {
+      "project_id": "prj_docs",
+      "permissions": [
+        "starport:admin"
+      ],
+      "installation_grants": {}
+    },
+    {
+      "project_id": "prj_web",
+      "permissions": [
+        "starport:read"
+      ],
+      "installation_grants": {}
+    }
+  ]
+}

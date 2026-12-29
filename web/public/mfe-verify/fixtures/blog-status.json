@@ -1,0 +1,8 @@
+{
+  "installation_id": "spi_blog01",
+  "project_id": "prj_web",
+  "generation": "2",
+  "lifecycle_state": "INSTALLATION_LIFECYCLE_STATE_STOPPED",
+  "desired_state": "INSTALLATION_DESIRED_STATE_STOPPED",
+  "observed_generation": "2"
+}
