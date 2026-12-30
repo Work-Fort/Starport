@@ -143,18 +143,14 @@ export function InstallationView(props: { client: Client; at: Ref; tab: Tab }) {
                 <State is={lifecycle(status().lifecycleState)} />
               </dd>
             </div>
-            <div>
-              <dt>Desired state</dt>
-              <dd>
-                <State is={desired(status().desiredState)} />
-              </dd>
-            </div>
-            <div>
-              <dt>Generation (observed / desired)</dt>
-              <dd>
-                {String(status().observedGeneration)} / {String(status().generation)}
-              </dd>
-            </div>
+            <Show when={!settled(status())}>
+              <div>
+                <dt>Desired state</dt>
+                <dd>
+                  <State is={desired(status().desiredState)} />
+                </dd>
+              </div>
+            </Show>
             <div>
               <dt>Active revision</dt>
               <dd>
@@ -316,6 +312,9 @@ function Progress(props: { seen: Seen }) {
   );
 }
 
+/** Whether an installation is in the state that was asked for. Then saying both adds nothing. */
+const settled = (s: InstallationStatus) => lifecycle(s.lifecycleState).label === desired(s.desiredState).label;
+
 function Overview(props: { status: InstallationStatus }) {
   return (
     <void-stack gap="group">
@@ -445,6 +444,16 @@ function Overview(props: { status: InstallationStatus }) {
           )}
         </Table>
       </void-section>
+      <void-description-list>
+        <dl>
+          <div>
+            <dt>Generation (observed / desired)</dt>
+            <dd>
+              {String(props.status.observedGeneration)} / {String(props.status.generation)}
+            </dd>
+          </div>
+        </dl>
+      </void-description-list>
     </void-stack>
   );
 }

@@ -43,7 +43,11 @@ export function More(props: { children: JSX.Element }) {
     <void-dropdown-menu align="end">
       <void-dropdown-menu-trigger>
         <void-button variant="ghost" aria-label="More actions">
-          ⋯
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <circle cx="5" cy="12" r="2" />
+            <circle cx="12" cy="12" r="2" />
+            <circle cx="19" cy="12" r="2" />
+          </svg>
         </void-button>
       </void-dropdown-menu-trigger>
       <void-dropdown-menu-content>{props.children}</void-dropdown-menu-content>
@@ -355,13 +359,9 @@ export function ListTable<T>(props: { list: List<T>; label: string; empty: strin
   );
 }
 
-/** A state in words and color. */
+/** A state in words, with a dot in its color. */
 export function State(props: { is: Named }) {
-  return (
-    <void-badge size="sm" color={props.is.color} variant={props.is.color === 'default' ? 'outline' : 'filled'}>
-      {props.is.label}
-    </void-badge>
-  );
+  return <void-state color={props.is.color}>{props.is.label}</void-state>;
 }
 
 /** An ID or digest, cut short; the whole is its title. */

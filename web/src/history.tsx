@@ -53,9 +53,7 @@ export function Revisions(props: { of: Context }) {
                   </Show>
                 }
               >
-                <void-badge size="sm" color="success">
-                  Active
-                </void-badge>
+                <State is={{ label: 'Active', color: 'success' }} />
               </Show>
             </td>
           </tr>

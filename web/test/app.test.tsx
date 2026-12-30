@@ -176,6 +176,75 @@ describe('the installations', () => {
   });
 });
 
+describe('a state', () => {
+  const states = () => [...el.querySelectorAll('void-state')].map((s) => `${s.textContent} ${s.getAttribute('color')}`);
+  /** Only the generation in the list is a badge, and it isn't filled. */
+  const filled = () => [...el.querySelectorAll('void-badge')].filter((b) => b.getAttribute('variant') !== 'outline');
+
+  it('State renders void-state, not a filled void-badge', async () => {
+    await open();
+    expect(states()).toEqual(expect.arrayContaining(['Running success', 'Stopped default']));
+    expect(filled()).toEqual([]);
+    unmount(el);
+    for (const [tab, want] of [
+      ['overview', ['Running success', 'Healthy success', 'Bound success', 'Verified success', 'Pinned success']],
+      ['revisions', ['Active success']],
+      ['operations', ['Succeeded success', 'Failed error']],
+      ['database', ['Completed success']],
+      ['jobs', ['Succeeded success']],
+    ] as const) {
+      await open(`${WIKI}?tab=${tab}`);
+      expect(states(), tab).toEqual(expect.arrayContaining([...want]));
+      expect(filled(), tab).toEqual([]);
+      unmount(el);
+    }
+  });
+
+  it('In progress renders void-state', async () => {
+    instead = ({ path }) => (path.endsWith('spi_wiki01/status') ? { ...fixture('wiki-status'), current_operation_id: 'spo_9' } : undefined);
+    await open();
+    expect(states()).toContain('In progress info');
+    expect(filled()).toEqual([]);
+  });
+});
+
+describe('the summary of an installation', () => {
+  /** The labels and values above the tabs. */
+  const summary = () => Object.fromEntries([...el.querySelectorAll('void-description-list')].filter((l) => !l.closest('void-tabs')).flatMap((l) => [...l.querySelectorAll('dl > div')]).map((d) => [d.querySelector('dt')!.textContent, d.querySelector('dd')!.textContent]));
+  const status = (lifecycle: string, desired: string) => {
+    instead = ({ path }) =>
+      path === `${WIKI}/status`
+        ? { ...fixture('wiki-status'), lifecycle_state: `INSTALLATION_LIFECYCLE_STATE_${lifecycle}`, desired_state: `INSTALLATION_DESIRED_STATE_${desired}` }
+        : undefined;
+  };
+
+  it.each([
+    ['RUNNING', 'Running'],
+    ['STOPPED', 'Stopped'],
+  ])('hides Desired state when it matches State: %s', async (state, label) => {
+    status(state, state);
+    await open(WIKI);
+    expect(summary()).toEqual({ State: label, 'Active revision': expect.any(String) });
+  });
+
+  it.each([
+    ['STOPPING', 'STOPPED', 'Stopping', 'Stopped'],
+    ['FAILED', 'RUNNING', 'Failed', 'Running'],
+    ['STOPPED', 'RUNNING', 'Stopped', 'Running'],
+  ])('shows Desired state when it differs from State: %s, %s', async (state, wanted, label, desired) => {
+    status(state, wanted);
+    await open(WIKI);
+    expect(summary()).toMatchObject({ State: label, 'Desired state': desired });
+  });
+
+  it('leaves the generation to the end of the overview', async () => {
+    await open(WIKI);
+    expect(Object.keys(summary()).join()).not.toContain('Generation');
+    const last = el.querySelector('void-tabs-content[value=overview] > void-stack')!.lastElementChild!;
+    expect(last.textContent).toBe('Generation (observed / desired)3 / 3');
+  });
+});
+
 describe('an installation', () => {
   it('shows its parts', async () => {
     await open(WIKI);

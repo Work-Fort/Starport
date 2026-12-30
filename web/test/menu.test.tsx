@@ -48,6 +48,15 @@ afterEach(() => {
 });
 
 describe('More actions', () => {
+  it('trigger renders the 16x16 horizontal-dots SVG, hidden from assistive technology', async () => {
+    await open();
+    const svg = trigger().querySelector('svg')!;
+    expect(Object.fromEntries([...svg.attributes].map((a) => [a.name, a.value]))).toMatchObject({ width: '16', height: '16', viewBox: '0 0 24 24', fill: 'currentColor', 'aria-hidden': 'true' });
+    expect([...svg.querySelectorAll('circle')].map((c) => ['cx', 'cy', 'r'].map((a) => c.getAttribute(a)))).toEqual([['5', '12', '2'], ['12', '12', '2'], ['19', '12', '2']]);
+    expect(trigger().textContent!.trim()).toBe('');
+    expect(trigger().getAttribute('aria-label')).toBe('More actions');
+  });
+
   it('opens with the keyboard, and reaches Uninstall last', async () => {
     await open();
     trigger().focus();

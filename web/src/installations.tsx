@@ -214,9 +214,7 @@ function Row(props: { client: Client; installation: Installation; round: number 
       </td>
       <td>
         <Show when={status()?.currentOperationId} fallback={UNKNOWN}>
-          <void-badge size="sm" color="info">
-            In progress
-          </void-badge>
+          <State is={{ label: 'In progress', color: 'info' }} />
         </Show>
       </td>
       <td>
