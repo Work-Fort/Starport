@@ -37,6 +37,28 @@ export function Button(props: {
   );
 }
 
+/** The menu at the end of a row of actions, for those that don't need a button of their own. */
+export function More(props: { children: JSX.Element }) {
+  return (
+    <void-dropdown-menu align="end">
+      <void-dropdown-menu-trigger>
+        <void-button variant="ghost" aria-label="More actions">
+          ⋯
+        </void-button>
+      </void-dropdown-menu-trigger>
+      <void-dropdown-menu-content>{props.children}</void-dropdown-menu-content>
+    </void-dropdown-menu>
+  );
+}
+
+export function MenuItem(props: { onSelect: () => void; destructive?: boolean; children: JSX.Element }) {
+  return (
+    <void-dropdown-menu-item destructive={props.destructive} ref={on('void-select', () => props.onSelect())}>
+      {props.children}
+    </void-dropdown-menu-item>
+  );
+}
+
 /** A text field. `onInput` gets what is typed. */
 export function Text(props: {
   label: string;
@@ -122,11 +144,11 @@ export function trouble(error: APIError | undefined): string {
     case 401:
       return 'Not signed in';
     case 403:
-      return 'No permission';
+      return 'Access denied';
     case 404:
       return 'Not found';
     default:
-      return error?.unreachable ? "Starport can't be reached" : 'Something went wrong';
+      return error?.unreachable ? 'Starport is unreachable' : 'Something went wrong';
   }
 }
 
