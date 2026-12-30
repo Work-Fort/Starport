@@ -19,7 +19,7 @@ import { Link, NavContext } from './nav';
 import { may, type Permission, type ProjectAccess } from './permissions';
 import { createQuery } from './query';
 import type { Tab } from './route';
-import { ActionDialog, Button, Loading, Short, State, Table, Text, Trouble } from './ui';
+import { ActionDialog, Button, Loading, MenuItem, More, Short, State, Table, Text, Trouble } from './ui';
 
 /** How often to look while an operation is under way, and otherwise. */
 export const BUSY = 3_000;
@@ -117,15 +117,16 @@ export function InstallationView(props: { client: Client; at: Ref; tab: Tab }) {
                 </Button>
               </Show>
             </Show>
-            <Show when={allowed('starport:admin')}>
-              <Button color="error" onPress={() => setAsking('uninstall')}>
-                Uninstall
-              </Button>
-            </Show>
           </Show>
-          <Button variant="ghost" onPress={reload}>
-            Refresh
-          </Button>
+          <More>
+            <MenuItem onSelect={reload}>Refresh</MenuItem>
+            <Show when={answer().data && !leaving() && allowed('starport:admin')}>
+              <void-dropdown-menu-separator />
+              <MenuItem destructive onSelect={() => setAsking('uninstall')}>
+                Uninstall
+              </MenuItem>
+            </Show>
+          </More>
         </void-actions>
       </void-page-head>
       <Trouble answer={answer()} reload={reload} />
@@ -216,7 +217,7 @@ export function InstallationView(props: { client: Client; at: Ref; tab: Tab }) {
               title={`Stop ${name()}?`}
               action="Stop"
               color="error"
-              text="It can't be used until you start it again."
+              text="Traffic stops until you start it again."
               run={(c) => props.client.stop(at, c)}
               onClose={() => setAsking(undefined)}
             />
@@ -227,7 +228,7 @@ export function InstallationView(props: { client: Client; at: Ref; tab: Tab }) {
               title={`Uninstall ${name()}?`}
               action="Uninstall"
               color="error"
-              text="This can't be undone. The database is kept."
+              text="This removes the app. Its database is kept."
               field={{ label: `Type ${i().slug} to confirm`, valid: (v) => v === i().slug }}
               run={(c) => props.client.uninstall(at, c)}
               onClose={() => setAsking(undefined)}

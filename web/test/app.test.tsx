@@ -37,6 +37,14 @@ const press = (name: string, within?: Element) => {
   if (!found) throw new Error(`no button ${name} in ${text()}`);
   return send(found, 'void-click');
 };
+/** What the menu has, in order, with a line for a separator. */
+const menu = () =>
+  [...el.querySelectorAll('void-page-head void-dropdown-menu-content > *')].map((i) => (i.localName === 'void-dropdown-menu-separator' ? '-' : i.textContent!.trim()));
+const choose = (name: string) => {
+  const found = [...el.querySelectorAll('void-dropdown-menu-item')].find((i) => i.textContent!.trim() === name);
+  if (!found) throw new Error(`no menu item ${name} in ${text()}`);
+  return send(found, 'void-select', { value: '' });
+};
 const submit = () => send(dialog()!.querySelector('form')!, 'submit');
 const type = (value: string, within: Element = dialog()!) => send(within.querySelector('void-input')!, 'void-input', { value });
 const go = (tab: string) => send(el.querySelector('void-tabs')!, 'void-change', { value: tab });
@@ -129,7 +137,7 @@ describe('the installations', () => {
     await type('wiki', el);
     expect(el.querySelectorAll('tbody tr')).toHaveLength(1);
     await type('nothing like it', el);
-    expect(text()).toContain('No installations match');
+    expect(text()).toContain('No matching installations');
     await type('', el);
     const select = el.querySelector('select')!;
     select.value = 'prj_web';
@@ -150,7 +158,7 @@ describe('the installations', () => {
   it('say why there are none', async () => {
     instead = ({ path }) => (path === '/projects' ? { principal: 'user:ann', projects: [] } : undefined);
     await open();
-    expect(text()).toContain('No projects');
+    expect(el.querySelector('void-empty')!.textContent).toBe('No projectsAsk an administrator for access.');
     unmount(el);
     instead = () => [401, { code: 'STARPORT_ERROR_CODE_UNAUTHENTICATED', message: 'Sign in with a valid token.' }];
     await open();
@@ -184,20 +192,23 @@ describe('an installation', () => {
   it('offers only what the caller may do', async () => {
     const offered = async (tab: string) => {
       await go(tab);
-      return [...el.querySelectorAll('void-button')].map((b) => b.textContent!.trim()).filter((b) => b !== 'Refresh');
+      return [...el.querySelectorAll('void-button')].map((b) => b.getAttribute('aria-label') === 'More actions' ? 'More actions' : b.textContent!.trim());
     };
     as('starport:read');
     await open(WIKI);
-    for (const tab of ['revisions', 'database']) expect(await offered(tab)).toEqual([]);
+    for (const tab of ['revisions', 'database']) expect(await offered(tab)).toEqual(['More actions']);
+    expect(menu()).toEqual(['Refresh']);
     unmount(el);
     as('starport:write');
     await open(WIKI);
-    expect(await offered('revisions')).toEqual(['Stop', 'Roll back']);
-    expect(await offered('database')).toEqual(['Stop', 'Create backup']);
+    expect(await offered('revisions')).toEqual(['Stop', 'More actions', 'Roll back']);
+    expect(await offered('database')).toEqual(['Stop', 'More actions', 'Create backup']);
+    expect(menu()).toEqual(['Refresh']);
     unmount(el);
     as('starport:admin');
     await open(WIKI);
-    expect(await offered('database')).toEqual(['Stop', 'Uninstall', 'Rotate credentials', 'Create backup', 'Restore', 'Restore']);
+    expect(await offered('database')).toEqual(['Stop', 'More actions', 'Rotate credentials', 'Create backup', 'Restore', 'Restore']);
+    expect(menu()).toEqual(['Refresh', '-', 'Uninstall']);
   });
 
   it('is stopped once that is confirmed, and followed until then', async () => {
@@ -215,6 +226,8 @@ describe('an installation', () => {
     };
     await open(WIKI);
     await press('Stop');
+    expect(dialog()!.querySelector('void-dialog-title')!.textContent).toBe('Stop Team wiki?');
+    expect(dialog()!.querySelector('p')!.textContent).toBe('Traffic stops until you start it again.');
     expect(changes()).toEqual([]);
     await submit();
     expect(dialog()).toBeNull();
@@ -236,7 +249,10 @@ describe('an installation', () => {
   it('is only uninstalled when its slug is typed', async () => {
     instead = ({ method }) => (method === 'POST' ? [202, { operation_id: 'spo_9' }] : undefined);
     await open(WIKI);
-    await press('Uninstall');
+    await choose('Uninstall');
+    expect(dialog()!.querySelector('void-dialog-title')!.textContent).toBe('Uninstall Team wiki?');
+    expect(dialog()!.querySelector('p')!.textContent).toBe('This removes the app. Its database is kept.');
+    expect(dialog()!.querySelector('void-field')!.getAttribute('label')).toBe('Type wiki to confirm');
     await type('wik');
     await submit();
     expect(changes()).toEqual([]);
@@ -266,11 +282,15 @@ describe('an installation', () => {
     await press('Create backup');
     await submit();
     await press('Restore spb_wiki0001');
+    expect(dialog()!.querySelector('p')!.textContent).toMatch(/^The database returns to .*2026.*\. The current drive is kept\.$/);
+    expect(dialog()!.querySelector('void-field > void-field-helper')!.textContent).toBe('Use lowercase letters, numbers, and hyphens.');
     await type('Not A Name');
     await submit();
     await type('data-3');
     await submit();
     await press('Rotate credentials');
+    expect(dialog()!.querySelector('void-dialog-title')!.textContent).toBe('Rotate database credentials');
+    expect(dialog()!.querySelector('p')!.textContent).toBe('The database restarts, then the app connects with the new password.');
     expect(dialog()!.querySelector('void-field > void-field-helper')!.textContent).toBe('Now: v2');
     await type('v2'); // the present one
     await submit();
@@ -295,9 +315,57 @@ describe('an installation', () => {
     expect(text()).toContain('Database restore');
   });
 
+  it('reads everything again from the menu', async () => {
+    await open(WIKI);
+    const before = calls.length;
+    await choose('Refresh');
+    expect(calls.slice(before).map((c) => c.path)).toContain(`${WIKI}/status`);
+  });
+
   it('may not be there', async () => {
     await open('/projects/prj_docs/installations/spi_none');
     expect(text()).toContain('Not found');
     expect(buttons('Stop')).toEqual([]);
+  });
+});
+
+describe('the layout', () => {
+  /** What people can operate in a row. A closed menu counts as its button. */
+  const inline = (row: Element) =>
+    [...row.querySelectorAll('void-button, void-switch, void-input, void-select, void-dropdown-menu-item, a')].filter((c) => !c.closest('void-dropdown-menu-content'));
+  const ROWS = 'void-actions, void-toolbar, void-page-head, void-section-head, void-dialog-actions, void-alert-actions, tbody tr';
+
+  it('never puts more than 4 controls in a row', async () => {
+    as('starport:admin');
+    const seen = new Set<string>();
+    for (const route of ['', ...['overview', 'revisions', 'operations', 'database', 'jobs'].map((t) => `${WIKI}?tab=${t}`)]) {
+      await open(route);
+      for (const row of el.querySelectorAll(ROWS)) {
+        seen.add(row.localName);
+        expect(inline(row).length, `${row.localName} at ${route || '/'}`).toBeLessThanOrEqual(4);
+      }
+      unmount(el);
+    }
+    expect([...seen]).toEqual(expect.arrayContaining(['void-actions', 'void-toolbar', 'void-page-head', 'void-section-head', 'tr']));
+  });
+
+  it('keeps the filters to a project, a search and a switch', async () => {
+    await open();
+    expect(inline(el.querySelector('void-toolbar')!).map((c) => c.localName)).toEqual(['void-select', 'void-input', 'void-switch']);
+  });
+});
+
+describe('the errors', () => {
+  it.each([
+    [401, 'Not signed in'],
+    [403, 'Access denied'],
+    [404, 'Not found'],
+    [400, 'Something went wrong'],
+    [503, 'Starport is unreachable'],
+  ])('with status %i are titled %s', async (status, title) => {
+    instead = () => [status, {}];
+    await open();
+    expect(el.querySelector('void-alert-title')!.textContent).toBe(title);
+    expect(buttons('Try again')).toHaveLength(1);
   });
 });

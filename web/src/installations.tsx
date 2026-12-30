@@ -126,15 +126,15 @@ export function Installations(props: { client: Client }) {
               })}
             />
           </void-field>
-          <void-switch
-            prop:checked={uninstalled()}
-            ref={on<{ checked: boolean }>('void-change', (d) => {
-              setPage(1);
-              setUninstalled(d.checked);
-            })}
-          >
-            Include uninstalled
-          </void-switch>
+          <void-field label="Include uninstalled">
+            <void-switch
+              prop:checked={uninstalled()}
+              ref={on<{ checked: boolean }>('void-change', (d) => {
+                setPage(1);
+                setUninstalled(d.checked);
+              })}
+            />
+          </void-field>
         </void-toolbar>
         <Trouble answer={answer()} reload={refresh} />
         <Show when={!answer().data && answer().loading}>
@@ -156,14 +156,14 @@ export function Installations(props: { client: Client }) {
             fallback={
               <void-empty bordered>
                 <h3>No projects</h3>
-                <p>Ask an operator for access.</p>
+                <p>Ask an administrator for access.</p>
               </void-empty>
             }
           >
             <Table
               label="Installations"
               items={shown()}
-              empty={filtered() ? 'No installations match' : 'No installations yet'}
+              empty={filtered() ? 'No matching installations' : 'No installations yet'}
               head={
                 <>
                   <th data-stack="title">Name</th>

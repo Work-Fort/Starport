@@ -158,6 +158,13 @@
           "action": "click",
           "target": {
             "role": "button",
+            "name": "More actions"
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "menuitem",
             "name": "Uninstall"
           }
         },

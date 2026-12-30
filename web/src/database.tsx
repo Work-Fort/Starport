@@ -168,9 +168,9 @@ function Managed(props: { of: Context; db: ManagedDatabase }) {
         <Match when={asking() === 'rotate'}>
           <ChangeDialog
             of={of}
-            title="Rotate credentials"
+            title="Rotate database credentials"
             action="Rotate credentials"
-            text="The database restarts, then the app gets the new password."
+            text="The database restarts, then the app connects with the new password."
             field={{ label: 'New credential version', helper: `Now: ${props.db.credentialVersion}`, valid: (v) => v !== '' && v !== props.db.credentialVersion }}
             run={(c, version) => of.client.rotate(of.at, c, version)}
             onClose={close}
@@ -182,8 +182,8 @@ function Managed(props: { of: Context; db: ManagedDatabase }) {
             title="Restore this backup?"
             action="Restore"
             color="error"
-            text={`The database goes back to ${moment(source()!.createdAt)}. The current drive is kept.`}
-            field={{ label: 'New drive name', helper: 'Lowercase letters, numbers and hyphens.', valid: (v) => DRIVE.test(v) }}
+            text={`The database returns to ${moment(source()!.createdAt)}. The current drive is kept.`}
+            field={{ label: 'New drive name', helper: 'Use lowercase letters, numbers, and hyphens.', valid: (v) => DRIVE.test(v) }}
             run={(c, name) => of.client.restore(of.at, c, source()!.backupId, name)}
             onClose={close}
           />
