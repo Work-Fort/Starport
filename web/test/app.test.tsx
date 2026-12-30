@@ -271,6 +271,7 @@ describe('an installation', () => {
     await type('data-3');
     await submit();
     await press('Rotate credentials');
+    expect(dialog()!.querySelector('void-field > void-field-helper')!.textContent).toBe('Now: v2');
     await type('v2'); // the present one
     await submit();
     await type('v3');
