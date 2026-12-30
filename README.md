@@ -3,7 +3,8 @@
 WorkFort application deployment runtime and managed PostgreSQL service, in Go.
 
 It runs apps from container images: Nexus runs the components, on a private network
-of their own, and Factory keeps the images. The API is `workfort.starport.v1` of
+of their own, and Factory keeps the images. On a single host without Nexus, a local
+[Docker or Podman](#docker-or-podman) can run them instead. The API is `workfort.starport.v1` of
 [Proto](https://github.com/Work-Fort/Proto).
 
 An installation has components, and may have one private PostgreSQL database, a
@@ -22,6 +23,9 @@ curl http://127.0.0.1:17500/v1/health   # {"ok":true}
 | `bind`, `port` | `127.0.0.1`, `17500` | where to listen |
 | `db` | `$XDG_STATE_HOME/starport/starport.db` | SQLite file, or a `postgres://` URL |
 | `secrets-dir` | | credentials and secrets, see [below](#secrets) |
+| `runtime` | `nexus` | what runs apps: `nexus`, or `container` for a local [Docker or Podman](#docker-or-podman) |
+| `container-engine` | | `unix://` and the path of the engine's socket; without it `DOCKER_HOST` counts, or the first socket that answers |
+| `container-registry-credential` | | name of the [credential](#secrets), `<user>:<password>`, that the engine pulls images with; without it it pulls as nobody |
 | `oidc-issuer`, `oidc-audience` | | who issues the tokens of callers, and for whom; without them the API answers `503` |
 | `oidc-jwks-url`, `oidc-ca-cert` | | the issuer's keys, if discovery doesn't find them, and its certificate authority |
 | `mtls-addr` | | a second address, `host:port`, for callers with a [client certificate](#client-certificates) |
@@ -47,6 +51,34 @@ other state belongs in the database.
 service manifest for Pylon: `200` with the hash of the [web UI](#web-ui), or `267` from
 a binary that was built without it. Neither needs a sign-in. On `SIGTERM` the daemon gives requests 10 seconds to finish, and then
 closes the database.
+
+### Docker or Podman
+
+With `runtime` set to `container`, the components run as containers of the engine on this
+host, and the API stays the same. `nexus_url` and `nexus_credential` can then be left out of
+the settings. Choose before the first installation: they don't move from one runtime to the
+other.
+
+- **The socket stays with Starport.** Whoever has it controls the host, so it is never mounted
+  into a container, nor is any other path of the host. Only a local socket is accepted.
+- **Only what is Starport's:** all its containers, networks and volumes have labels that begin
+  with `starport.`. It changes and removes nothing without them, even if the name fits, so other
+  things on the same engine are safe from it.
+- **Networks:** each installation has an internal network of its own. Before a start, Starport
+  refuses it if it isn't exactly as it was made or has a member that doesn't belong there. A front
+  component is also on a second network, `<network>-edge`, without a way to the internet, since
+  engines publish no port of a container that only is on an internal one. Unlike on Nexus,
+  containers may still reach services of the host that listen on all of its addresses.
+- **Ports** of front components are published on `127.0.0.1` alone. The engine picks the port with
+  each start: `docker port <container>` says which.
+- **Secrets** are files on a volume of the unit, which it can only read, with the mode and owner
+  that the release gives them. They are in no variable, label or command line. The volume goes
+  with the unit, but until then its content is on the disk of the engine.
+- **Variables** can't be changed in a container, so Starport replaces a stopped one, with the same
+  name and address. What it wrote to its own file system is lost then, as with each rollout.
+
+Managed databases, backups, jobs, ingress and certificates for apps need Nexus. A release that
+asks for one is refused with `400`, and the daemon doesn't start with `upstream-ca-url`.
 
 ### Client certificates
 
@@ -424,7 +456,9 @@ permissions they have there. Without any the list is empty:
 
 `mise run ci` runs the linters, the tests and a release build. Tests use
 SQLite, and PostgreSQL too if `STARPORT_TEST_POSTGRES_DSN` names a server where
-they may create databases. CI always runs both. The restore drill starts a server of its
+they may create databases. CI always runs both. Those of the container runtime use fakes of
+Docker and Podman, and also the real engine if its socket is there, or those that
+`STARPORT_TEST_ENGINES` names, as `unix://` paths with commas. The restore drill starts a server of its
 own, and is skipped without `initdb`. `mise run check:postgres-image <image> <major>`
 checks a built `Dockerfile.postgres` with docker, as CI does.
 
