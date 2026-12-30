@@ -48,7 +48,7 @@ export function Text(props: {
   required?: boolean;
 }) {
   return (
-    <void-field label={props.label} helper={props.helper} error={props.error} required={props.required}>
+    <void-field label={props.label} error={props.error} required={props.required}>
       <void-input
         type={props.type ?? 'text'}
         autocomplete="off"
@@ -56,6 +56,9 @@ export function Text(props: {
         prop:value={props.value}
         ref={on<{ value: string }>('void-input', (d) => props.onInput(d.value))}
       />
+      <Show when={props.helper}>
+        <void-field-helper>{props.helper}</void-field-helper>
+      </Show>
     </void-field>
   );
 }
@@ -67,7 +70,7 @@ export interface Option {
 
 export function Choice(props: { label: string; value: string; options: readonly Option[]; onChange: (value: string) => void; helper?: string }) {
   return (
-    <void-field label={props.label} helper={props.helper}>
+    <void-field label={props.label}>
       <void-select>
         <select onChange={(e: Event) => props.onChange((e.currentTarget as HTMLSelectElement).value)}>
           <For each={props.options} keyed={(o: Option) => o.value}>
@@ -79,6 +82,9 @@ export function Choice(props: { label: string; value: string; options: readonly 
           </For>
         </select>
       </void-select>
+      <Show when={props.helper}>
+        <void-field-helper>{props.helper}</void-field-helper>
+      </Show>
     </void-field>
   );
 }
