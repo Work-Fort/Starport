@@ -47,6 +47,9 @@ func applyOperator(ctx context.Context, cfg *config.Config, in io.Reader) (err e
 	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
 		return errors.New("read the document: there is more than one")
 	}
+	if s := document.Settings; s != nil && s.NexusURL == "" && cfg.Runtime.Kind == config.RuntimeNexus {
+		return errors.New("settings.nexus_url: is required, unless runtime is container")
+	}
 	if suffix := cfg.UpstreamCA.DNSSuffix; suffix != "" { // else a rollout finds out
 		if err := document.CheckUpstreamTLS(suffix); err != nil {
 			return err

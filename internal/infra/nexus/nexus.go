@@ -126,6 +126,9 @@ func (c *Client) send(ctx context.Context, method, path string, in proto.Message
 	if err != nil {
 		return nil, err
 	}
+	if settings.NexusURL == "" {
+		return nil, fmt.Errorf("the settings have no nexus_url: %w", domain.ErrUnavailable)
+	}
 	secret, err := c.credentials.Credential(ctx, settings.NexusCredential)
 	if err != nil {
 		return nil, err

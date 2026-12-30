@@ -17,6 +17,7 @@ import (
 	"github.com/Work-Fort/Starport/internal/app"
 	"github.com/Work-Fort/Starport/internal/config"
 	"github.com/Work-Fort/Starport/internal/domain"
+	"github.com/Work-Fort/Starport/internal/infra/container"
 	"github.com/Work-Fort/Starport/internal/infra/factory"
 	"github.com/Work-Fort/Starport/internal/infra/httpapi"
 	"github.com/Work-Fort/Starport/internal/infra/mtls"
@@ -53,13 +54,23 @@ func runDaemon(ctx context.Context, cfg *config.Config) (err error) {
 			return fmt.Errorf("CA for apps: %w", err)
 		}
 	}
+	secrets := secretfiles.New(cfg.SecretsDir)
+	var engine *container.Client
+	if cfg.Runtime.Kind == config.RuntimeContainer {
+		engine, err = container.New(container.Options{Engine: cfg.Runtime.Engine, RegistryCredential: cfg.Runtime.RegistryCredential}, secrets)
+		if err != nil {
+			return err
+		}
+	}
 	store, err := sqlstore.Open(ctx, cfg.DB)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, store.Close()) }()
 
-	service := app.NewService(store, store, store)
+	peers := peer.New(store, secrets)
+	runs := runtimeOf(engine, store, secrets, peers)
+	service := app.NewService(store, store, store).Limit(runs.check)
 	api := &httpapi.API{Health: app.NewHealth(store), Version: Version, Service: service, Tasks: app.NewTasks(service, store), UI: webui.Files()}
 	// The background work ends before the database closes.
 	ctx, stop := context.WithCancel(ctx)
@@ -75,16 +86,14 @@ func runDaemon(ctx context.Context, cfg *config.Config) (err error) {
 		api.Tokens = tokens
 		background.Go(func() { tokens.Run(ctx) })
 	}
-	secrets := secretfiles.New(cfg.SecretsDir)
-	registry, compute := factory.New(store, secrets), nexus.New(store, secrets)
-	deployer := app.NewDeployer(store, registry, compute, secrets, time.Now)
-	worker := app.NewWorker(store, app.Runtimes{Databases: nexus.NewDatabases(compute), Jobs: nexus.NewJobs(compute), Secrets: secrets, Registry: registry})
-	peers := peer.New(store, secrets)
+	registry := factory.New(store, secrets)
+	deployer := app.NewDeployer(store, registry, runs.compute, secrets, time.Now)
+	worker := app.NewWorker(store, app.Runtimes{Databases: runs.databases, Jobs: runs.jobs, Secrets: secrets, Registry: registry})
 	var signer domain.UpstreamSigner
 	if ca != nil { // not a nil CA in the interface
 		signer = ca
 	}
-	upstream := app.NewUpstreamTLS(store, nexus.NewCredentialDrives(compute, peers.HTTP), signer, cfg.UpstreamCA.DNSSuffix, time.Now)
+	upstream := app.NewUpstreamTLS(store, runs.drives, signer, cfg.UpstreamCA.DNSSuffix, time.Now)
 	api.Upstream, api.Nodes = upstream, cfg.UpstreamCA.Nodes
 	deployer.With(worker, app.NewIngress(store, peers, peers).Verify(stepca.NewProber(ca))).Enroll(upstream)
 	background.Go(func() { app.NewReconciler(store, store, deployer).Run(ctx, reconcileEvery) })
@@ -101,6 +110,26 @@ func runDaemon(ctx context.Context, cfg *config.Config) (err error) {
 		return err
 	}
 	return serve(ctx, servers, listeners, shutdownTimeout)
+}
+
+// runtime is what runs apps.
+type runtime struct {
+	compute   domain.Compute
+	databases domain.DatabaseRuntime
+	jobs      domain.JobRuntime
+	drives    domain.CredentialDrives
+	// check refuses a release that it can't run.
+	check func(domain.Release) error
+}
+
+// runtimeOf returns the one on engine, or that of Nexus without one.
+func runtimeOf(engine *container.Client, settings domain.SettingsReader, credentials domain.CredentialSource, peers *peer.Peers) runtime {
+	if engine != nil {
+		return runtime{engine, container.Databases{}, container.Jobs{}, container.CredentialDrives{}, container.CheckRelease}
+	}
+	compute := nexus.New(settings, credentials)
+	return runtime{compute, nexus.NewDatabases(compute), nexus.NewJobs(compute), nexus.NewCredentialDrives(compute, peers.HTTP),
+		func(domain.Release) error { return nil }}
 }
 
 // listen opens the address of every server, or none.

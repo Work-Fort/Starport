@@ -168,7 +168,7 @@ type Registry interface {
 	RemovePin(ctx context.Context, e Enrollment, p Pin) error
 }
 
-// Compute is Nexus.
+// Compute runs components: Nexus, or a local container engine.
 type Compute interface {
 	// EnsureNetwork returns the network, and makes it if needed. One of that name
 	// that CheckNetwork would refuse is never taken.

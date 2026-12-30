@@ -37,6 +37,24 @@ type Config struct {
 	OIDC       OIDC
 	MTLS       MTLS
 	UpstreamCA UpstreamCA
+	Runtime    Runtime
+}
+
+// The kinds of runtimes.
+const (
+	RuntimeNexus     = "nexus"
+	RuntimeContainer = "container"
+)
+
+// Runtime is what runs the components of apps.
+type Runtime struct {
+	// Kind is RuntimeNexus or RuntimeContainer. The other fields are only for the latter.
+	Kind string
+	// Engine is unix:// and the path of the socket of Docker or Podman, or empty to look
+	// for one.
+	Engine string
+	// RegistryCredential is the name of the credential that the engine pulls with.
+	RegistryCredential string
 }
 
 // UpstreamCA is the CA that issues the certificates of apps for the hop from Pylon.
@@ -81,6 +99,9 @@ func AddFlags(flags *pflag.FlagSet) {
 	flags.String("db", "", "SQLite database file, or postgres:// URL (default <XDG_STATE_HOME>/starport/starport.db)")
 	flags.String("log-level", "info", "debug, info, warn or error")
 	flags.String("secrets-dir", "", "directory with credentials/<name> and secrets/<ref_id>/<version>")
+	flags.String("runtime", RuntimeNexus, "what runs apps: nexus, or container for a local Docker or Podman")
+	flags.String("container-engine", "", "unix:///path of the engine's socket for --runtime=container (default: DOCKER_HOST, or the first one found)")
+	flags.String("container-registry-credential", "", "name of the credential, <user>:<password>, that the engine pulls images with")
 	flags.String("oidc-issuer", "", "issuer of the tokens that callers sign in with")
 	flags.StringSlice("oidc-audience", nil, "accepted audience of the tokens; repeat for more")
 	flags.String("oidc-jwks-url", "", "URL of the issuer's keys (default: found by OIDC discovery)")
@@ -157,6 +178,10 @@ func Load(flags *pflag.FlagSet) (*Config, error) {
 	if err := cfg.UpstreamCA.check(cfg.MTLS); err != nil {
 		return nil, err
 	}
+	cfg.Runtime = Runtime{Kind: v.GetString("runtime"), Engine: v.GetString("container-engine"), RegistryCredential: v.GetString("container-registry-credential")}
+	if err := cfg.Runtime.check(cfg.UpstreamCA); err != nil {
+		return nil, err
+	}
 	if cfg.DB == "" {
 		dir, err := xdgDir("XDG_STATE_HOME", ".local/state")
 		if err != nil {
@@ -223,6 +248,25 @@ func (u UpstreamCA) check(m MTLS) error {
 	}
 	if domain.CheckServerNameBelow("app."+u.DNSSuffix, u.DNSSuffix) != nil {
 		return fmt.Errorf("upstream-ca-dns-suffix %q is not a domain in lower case such as app-upstream.example", u.DNSSuffix)
+	}
+	return nil
+}
+
+func (r Runtime) check(u UpstreamCA) error {
+	switch r.Kind {
+	case RuntimeNexus:
+		if r.Engine != "" || r.RegistryCredential != "" {
+			return errors.New("the container settings need runtime container")
+		}
+	case RuntimeContainer:
+		if path, ok := strings.CutPrefix(r.Engine, "unix://"); r.Engine != "" && (!ok || !filepath.IsAbs(path)) {
+			return errors.New("container-engine: want unix:// and the absolute path of a local socket")
+		}
+		if u.URL != "" {
+			return errors.New("upstream-ca-url needs runtime nexus: only its nodes keep the keys of apps")
+		}
+	default:
+		return fmt.Errorf("runtime %q is neither nexus nor container", r.Kind)
 	}
 	return nil
 }

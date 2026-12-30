@@ -17,11 +17,19 @@ type Service struct {
 	authority   domain.Authority
 	enrollments domain.EnrollmentReader
 	store       domain.InstallationStore
+	// runs fails if the runtime can't run a release.
+	runs func(domain.Release) error
 }
 
 // NewService returns a Service.
 func NewService(authority domain.Authority, enrollments domain.EnrollmentReader, store domain.InstallationStore) *Service {
-	return &Service{authority: authority, enrollments: enrollments, store: store}
+	return &Service{authority: authority, enrollments: enrollments, store: store, runs: func(domain.Release) error { return nil }}
+}
+
+// Limit has the Service refuse each release for which runs fails, before it is recorded.
+func (s *Service) Limit(runs func(domain.Release) error) *Service {
+	s.runs = runs
+	return s
 }
 
 // authorize fails with ErrNotFound if who may not even read, with ErrPermissionDenied if who
@@ -79,6 +87,9 @@ func (s *Service) Submit(ctx context.Context, c domain.Change) (domain.Operation
 				return domain.Operation{}, err
 			}
 			r.Release.Migration = nil // a rollback doesn't run it
+			if err := s.runs(r.Release); err != nil {
+				return domain.Operation{}, err
+			}
 			if err := s.approve(ctx, c, e, r.Release); err != nil {
 				return domain.Operation{}, err
 			}
@@ -90,6 +101,11 @@ func (s *Service) Submit(ctx context.Context, c domain.Change) (domain.Operation
 			return domain.Operation{}, err
 		}
 		c.EnrollmentID = e.ID
+		if c.Release != nil {
+			if err := s.runs(*c.Release); err != nil {
+				return domain.Operation{}, err
+			}
+		}
 		if e.ID != "" && c.Release != nil {
 			if err := s.approve(ctx, c, e, *c.Release); err != nil {
 				return domain.Operation{}, err

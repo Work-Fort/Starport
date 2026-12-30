@@ -123,9 +123,10 @@ type Settings struct {
 	// RegistryHost is the host, with a port if it has one, that images are pulled
 	// from. An answer of Factory that names another is refused.
 	RegistryHost string `json:"registry_host"`
-	NexusURL     string `json:"nexus_url"`
+	// NexusURL is empty, like NexusCredential, if a container engine runs the apps.
+	NexusURL string `json:"nexus_url,omitempty"`
 	// NexusCredential is the name of a credential.
-	NexusCredential string `json:"nexus_credential"`
+	NexusCredential string `json:"nexus_credential,omitempty"`
 	// RollbackWindowHours is how long the image of a removed component is kept.
 	RollbackWindowHours int `json:"rollback_window_hours"`
 	// PylonURL is where ingress slots are. Without it there is no ingress.
@@ -169,7 +170,11 @@ var (
 // Check checks the document by itself.
 func (o Operator) Check() error {
 	if s := o.Settings; s != nil {
+		withNexus := s.NexusURL != "" || s.NexusCredential != ""
 		for name, raw := range map[string]string{"factory_url": s.FactoryURL, "nexus_url": s.NexusURL} {
+			if name == "nexus_url" && !withNexus {
+				continue
+			}
 			if err := CheckURL(raw); err != nil {
 				return invalid("settings."+name, "%v", err)
 			}
@@ -177,7 +182,7 @@ func (o Operator) Check() error {
 		if !registryHostRE.MatchString(s.RegistryHost) {
 			return invalid("settings.registry_host", "want a host name")
 		}
-		if !opaqueRE.MatchString(s.NexusCredential) {
+		if withNexus && !opaqueRE.MatchString(s.NexusCredential) {
 			return invalid("settings.nexus_credential", "want the name of a credential")
 		}
 		if s.RollbackWindowHours < 0 {
