@@ -277,6 +277,11 @@ checks that the operation is still wanted. If a rollout fails, the old revision 
 on, and the pins go back to it. The image of a removed component stays pinned for
 `rollback_window_hours` (7 days).
 
+If a VM of a running installation has stopped, Starport starts it again. If one is gone,
+it records a `start` by `service:starport`: a new generation with new VMs for all
+components, like any other start. If that fails, Starport withdraws the endpoints of the
+lost VM and tries again in the next hour of the clock.
+
 An operation that can't go on because something is unavailable, or a secret version
 isn't there, is `BLOCKED` and tried again. One that was refused, or whose components
 don't become ready, has `FAILED`.
@@ -355,8 +360,8 @@ slug is free. The enrollment isn't: another installation with that slug needs on
 its own, with another prefix and network.
 
 Nexus's policy must let Starport's principal list all VMs of the node, change and read the
-environment of its own, and use `allow_root` and the tag `do-not-reap`
-for the database VM. It needs no permission to run commands in VMs (`vm:exec`). The
+environment of its own, use the tag `do-not-reap` for all of its long-running VMs, and
+`allow_root` for the database VM. It needs no permission to run commands in VMs (`vm:exec`). The
 entrypoint only is root to make the data directory, and then runs as user 999. It leaves
 the owner of the drive as it is, which Nexus needs for snapshots.
 

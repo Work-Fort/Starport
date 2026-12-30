@@ -356,6 +356,14 @@ func (d *Deployer) settleIngress(ctx context.Context, i domain.Installation, act
 		if err == nil {
 			to, err = d.targetOf(ctx, e, u, in)
 		}
+		if errors.Is(err, domain.ErrNotFound) && i.Observed.Generation != i.Generation {
+			// Its VM is gone, and a rollout since then failed. Nothing of either is to be
+			// served, and what the rollout left can only go once that is certain.
+			lost := d.ingress.Withdraw(ctx, i.ID, i.Generation, in.Slot)
+			safe = safe && lost == nil
+			errs = append(errs, err, lost)
+			continue
+		}
 		if err != nil {
 			// Without the address nothing can be moved, but drift is still found.
 			safe = false

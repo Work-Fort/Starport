@@ -258,6 +258,8 @@ func request(w domain.Workload) *nexusv1.CreateVmRequest {
 		Cores: c.Cores, MemoryMib: c.MemoryMiB, StopGraceSec: c.DrainSec, Env: env, RestartPolicy: "always",
 		Labels: map[string]string{labelInstallation: string(w.InstallationID),
 			labelGeneration: strconv.FormatInt(w.Generation, 10), labelComponent: c.Name, labelNetwork: w.Network.Name},
+		// Only Starport may delete it, also once it has stopped.
+		Tags: []string{keepTag},
 	}
 	if c.Role == domain.RoleFront {
 		// Nexus gives each endpoint a port on the host. All others have none.
