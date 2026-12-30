@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -19,6 +20,10 @@ import (
 // lostCreate is how long a create whose answer was lost may still make its unit.
 // It is longer than the runtime adapter waits for an answer.
 const lostCreate = 2 * time.Minute
+
+// recoverEvery is the length of the periods in each of which one recovery of the same
+// generation may be tried.
+const recoverEvery = time.Hour
 
 // Deployer implements domain.Runtime. It records each unit and pin before it makes
 // it, and checks that the operation is still wanted before each change.
@@ -552,7 +557,11 @@ func (d *Deployer) Maintain(ctx context.Context, id domain.InstallationID) error
 	}
 	units, err := d.store.Units(ctx, id)
 	units = slices.DeleteFunc(units, func(u domain.Unit) bool { return !serves(u) })
-	errs = append(errs, err, d.watch(ctx, i, units, settled))
+	watched := d.watch(ctx, i, units, settled)
+	if errors.Is(watched, domain.ErrStale) {
+		return nil // the next generation looks at everything again
+	}
+	errs = append(errs, err, watched)
 	errs = append(errs, d.settleDatabase(ctx, i, active), d.settlePins(ctx, i, active, settled))
 	return ignore(errors.Join(errs...), domain.ErrStale)
 }
@@ -581,12 +590,14 @@ func (d *Deployer) settled(ctx context.Context, i domain.Installation) error {
 	return err
 }
 
-// watch records how the active units are. One that lost its secrets gets the same
-// versions again, and one that was told an address that has changed gets the present
-// one, as long as that is allowed and the unit is wanted.
+// watch records how the active units are. One that has stopped is started again, one
+// that lost its secrets gets the same versions again, and one that was told an address
+// that has changed gets the present one, as long as that is allowed and the unit is
+// wanted. If one is gone, all are replaced: see replaceLost.
 func (d *Deployer) watch(ctx context.Context, i domain.Installation, units []domain.Unit, settled func() error) error {
 	var errs []error
 	seen := map[string]domain.Resource{}
+	gone := false
 	for n := range units {
 		u := &units[n]
 		r, err := d.compute.Find(ctx, *u)
@@ -594,6 +605,7 @@ func (d *Deployer) watch(ctx context.Context, i domain.Installation, units []dom
 			u.Health = domain.UnitUnknown
 			if errors.Is(err, domain.ErrNotFound) {
 				u.Health = domain.UnitStopped
+				gone = gone || i.Wants(*u, false)
 			}
 			err = errors.Join(err, d.store.SaveUnit(ctx, *u))
 		} else {
@@ -603,6 +615,9 @@ func (d *Deployer) watch(ctx context.Context, i domain.Installation, units []dom
 		if err != nil {
 			errs = append(errs, fmt.Errorf("component %s: %w", u.Component, err))
 		}
+	}
+	if gone {
+		return d.replaceLost(ctx, i, errors.Join(errs...), settled)
 	}
 	if len(errs) > 0 || len(units) == 0 {
 		return errors.Join(errs...) // without all addresses none is started
@@ -629,13 +644,40 @@ func (d *Deployer) watch(ctx context.Context, i domain.Installation, units []dom
 	return errors.Join(errs...)
 }
 
-// revive starts u again if it lacks its secrets or what env says.
+// replaceLost submits a start of the active revision, since a unit of it is gone. A new
+// generation makes all units anew, and the traffic moves once they work. It returns
+// ErrStale if the installation moves on, by this or something else. A recovery that
+// failed is only repeated in another recoverEvery; until then it returns lost.
+func (d *Deployer) replaceLost(ctx context.Context, i domain.Installation, lost error, settled func() error) error {
+	if _, err := enrolled(ctx, d.store, i); err != nil {
+		return errors.Join(lost, err)
+	}
+	if err := settled(); err != nil {
+		return err
+	}
+	op, err := d.store.Submit(ctx, domain.Change{Kind: domain.OperationStart, Caller: "service:starport", ProjectID: i.ProjectID,
+		Installation: i.ID, Expected: i.Generation,
+		Key: fmt.Sprintf("recover-%d-%d", i.Observed.Generation, d.now().Unix()/int64(recoverEvery/time.Second))})
+	switch {
+	case err == nil:
+		slog.Warn("a component is gone: start all anew", "installation", i.ID, "observed_generation", i.Observed.Generation,
+			"operation", op.ID, "generation", op.Generation)
+		return domain.ErrStale
+	case errors.Is(err, domain.ErrStale), errors.Is(err, domain.ErrInProgress), errors.Is(err, domain.ErrUninstalled):
+		return domain.ErrStale
+	case errors.Is(err, domain.ErrIdempotencyMismatch):
+		return lost // the one before raised the generation, and failed
+	}
+	return errors.Join(lost, fmt.Errorf("recover: %w", err))
+}
+
+// revive starts u again if it has stopped, or lacks its secrets or what env says.
 func (d *Deployer) revive(ctx context.Context, i domain.Installation, e domain.Enrollment, u domain.Unit, r domain.Resource, env map[string]string, wanted func() error) error {
 	outdated, err := outdated(r, env)
 	if err != nil {
 		return err
 	}
-	if !r.SecretsMissing && !u.StartedAt.IsZero() && !outdated || !i.Wants(u, false) {
+	if r.Running && !r.SecretsMissing && !u.StartedAt.IsZero() && !outdated || !i.Wants(u, false) {
 		return nil
 	}
 	c, err := d.component(ctx, u)

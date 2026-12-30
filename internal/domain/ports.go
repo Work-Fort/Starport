@@ -117,7 +117,8 @@ type Runtime interface {
 	// called again.
 	Apply(ctx context.Context, op Operation) (Observation, error)
 	// Maintain looks after an installation without an open operation: it removes
-	// what is left over, and gives units back the secrets they have lost.
+	// what is left over, gives units back the secrets they have lost, starts those
+	// that have stopped, and submits a start if one is gone.
 	Maintain(ctx context.Context, id InstallationID) error
 }
 
@@ -126,6 +127,8 @@ type RuntimeStore interface {
 	InstallationReader
 	EnrollmentReader
 	SettingsReader
+	// Submit is that of InstallationStore, for a start that replaces lost units.
+	Submit(ctx context.Context, c Change) (Operation, error)
 	Database(ctx context.Context, id InstallationID) (Database, error)
 	EnsureDatabase(ctx context.Context, n NewDatabase) (Database, error)
 	SlotsInUse(ctx context.Context, id InstallationID) ([]string, error)

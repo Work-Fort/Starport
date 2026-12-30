@@ -53,6 +53,9 @@ func TestDeploy(t *testing.T) {
 			s.Errorf("the backend publishes %v", back.request["endpoints"])
 		}
 		for _, vm := range vms {
+			if !slices.Equal(vm.request["tags"].([]any), []any{"do-not-reap"}) {
+				s.Errorf("the tags are %v", vm.request["tags"])
+			}
 			network := s.nexus.networks[strings.TrimPrefix(vm.request["network_id"].(string), "net_")]
 			if network["isolation"] != "strict" || network["cidr"] != "10.90.1.0/24" || network["vpn_expose"] != nil || network["firewall_rules"] != nil {
 				s.Errorf("the network is %v", network)
