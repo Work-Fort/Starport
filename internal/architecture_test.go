@@ -22,7 +22,7 @@ func within(pkg, parent string) bool { return pkg == parent || strings.HasPrefix
 
 // broken says what is wrong with a file of the package dir importing imp, or "".
 // Dependencies point inward: cmd wires infra to app, and both know only domain.
-// Tests keep the same rules, but may also use dbtest where databases are, and catest.
+// Tests keep the same rules, but may also use dbtest where databases are, catest and enginetest.
 func broken(dir, imp string, test bool) string {
 	isOwn := within(imp, module)
 	own := strings.TrimPrefix(strings.TrimPrefix(imp, module), "/")
@@ -34,7 +34,7 @@ func broken(dir, imp string, test bool) string {
 		}
 		return ""
 	}
-	if isOwn && dir != own && (own == "internal/infra/dbtest" || own == "internal/infra/catest") {
+	if isOwn && dir != own && (own == "internal/infra/dbtest" || own == "internal/infra/catest" || own == "internal/infra/enginetest") {
 		if test && (strings.HasPrefix(dir, "internal/infra/") || strings.HasPrefix(dir, "cmd/")) {
 			return ""
 		}
@@ -117,7 +117,7 @@ func TestNothingGoesAroundThePorts(t *testing.T) {
 	for _, w := range wrong {
 		t.Error(w)
 	}
-	for _, dir := range []string{"cmd/starport", "cmd/starport-pg", "internal/app", "internal/config", "internal/domain", "internal/infra/apiclient", "internal/infra/factory", "internal/infra/httpapi", "internal/infra/mtls", "internal/infra/nexus", "internal/infra/peer", "internal/infra/pgentry", "internal/infra/sqlstore", "internal/infra/stepca", "web"} {
+	for _, dir := range []string{"cmd/starport", "cmd/starport-pg", "internal/app", "internal/config", "internal/domain", "internal/infra/apiclient", "internal/infra/container", "internal/infra/factory", "internal/infra/httpapi", "internal/infra/mtls", "internal/infra/nexus", "internal/infra/peer", "internal/infra/pgentry", "internal/infra/sqlstore", "internal/infra/stepca", "web"} {
 		if !dirs[dir] {
 			t.Errorf("found no code in %s: were its rules left behind?", dir)
 		}
@@ -208,6 +208,8 @@ func TestTheBoundaryRules(t *testing.T) {
 		{"internal/infra/stepca", module + "/internal/infra/catest", true, true},
 		{"internal/infra/stepca", module + "/internal/infra/catest", false, false},
 		{"internal/app", module + "/internal/infra/catest", true, false},
+		{"internal/infra/container", module + "/internal/infra/enginetest", true, true},
+		{"internal/infra/container", module + "/internal/infra/enginetest", false, false},
 		{"cmd/starport", "github.com/jackc/pgx/v5", false, false},
 		{".", "fmt", false, false},
 	} {

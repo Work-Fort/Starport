@@ -31,7 +31,7 @@ func TestDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (Config{Addr: "127.0.0.1:17500", DB: "/state/starport/starport.db", LogLevel: slog.LevelInfo}); !reflect.DeepEqual(*c, want) {
+	if want := (Config{Addr: "127.0.0.1:17500", DB: "/state/starport/starport.db", LogLevel: slog.LevelInfo, Runtime: Runtime{Kind: "nexus"}}); !reflect.DeepEqual(*c, want) {
 		t.Errorf("got %+v, want %+v", *c, want)
 	}
 }
@@ -48,8 +48,27 @@ func TestPrecedence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (Config{Addr: "10.0.0.1:2", DB: "/flag.db", LogLevel: slog.LevelDebug}); !reflect.DeepEqual(*c, want) {
+	if want := (Config{Addr: "10.0.0.1:2", DB: "/flag.db", LogLevel: slog.LevelDebug, Runtime: Runtime{Kind: "nexus"}}); !reflect.DeepEqual(*c, want) {
 		t.Errorf("got %+v, want %+v", *c, want)
+	}
+}
+
+func TestRuntime(t *testing.T) {
+	c, err := load(t, "--runtime=container", "--container-engine=unix:///run/engine.sock", "--container-registry-credential=factory")
+	if want := (Runtime{Kind: RuntimeContainer, Engine: "unix:///run/engine.sock", RegistryCredential: "factory"}); err != nil || c.Runtime != want {
+		t.Errorf("got %+v, %v", c, err)
+	}
+	upstream := []string{"--runtime=container", "--mtls-addr=:17501", "--mtls-cert=/c", "--mtls-key=/k", "--mtls-client-ca=/ca", "--mtls-san-suffix=agents.example",
+		"--upstream-ca-url=https://ca.example", "--upstream-ca-provisioner=p", "--upstream-ca-root=/r", "--upstream-ca-x5c-cert=/x", "--upstream-ca-x5c-key=/y",
+		"--upstream-ca-dns-suffix=apps.example", "--upstream-tls-node-identities=node_1=node-1"}
+	if _, err := load(t, upstream[1:]...); err != nil {
+		t.Errorf("the rest of the settings is wrong: %v", err)
+	}
+	for _, args := range [][]string{{"--runtime=docker"}, {"--container-engine=unix:///run/engine.sock"}, {"--container-registry-credential=x"},
+		{"--runtime=container", "--container-engine=tcp://10.0.0.1:2375"}, {"--runtime=container", "--container-engine=unix://engine.sock"}, upstream} {
+		if _, err := load(t, args...); err == nil {
+			t.Errorf("took %v", args)
+		}
 	}
 }
 

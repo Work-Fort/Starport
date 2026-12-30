@@ -17,10 +17,10 @@ import (
 
 	"github.com/Work-Fort/Starport/internal/app"
 	"github.com/Work-Fort/Starport/internal/domain"
+	"github.com/Work-Fort/Starport/internal/infra/container"
 	"github.com/Work-Fort/Starport/internal/infra/dbtest"
 	"github.com/Work-Fort/Starport/internal/infra/factory"
 	"github.com/Work-Fort/Starport/internal/infra/httpapi"
-	"github.com/Work-Fort/Starport/internal/infra/nexus"
 	"github.com/Work-Fort/Starport/internal/infra/peer"
 	"github.com/Work-Fort/Starport/internal/infra/secretfiles"
 	"github.com/Work-Fort/Starport/internal/infra/sqlstore"
@@ -84,6 +84,8 @@ type service struct {
 	ca       *stepca.Config
 	upstream *app.UpstreamTLS
 	nodeAPI  http.Handler // what callers with a client certificate reach
+	// engine runs the apps instead of nexus, if it is set.
+	engine *container.Client
 }
 
 const appSuffix = "apps.example"
@@ -133,8 +135,9 @@ func (s *service) open() {
 	must(s.T, err)
 	secrets, clock := secretfiles.New(s.dir), func() time.Time { return s.clock }
 	s.store, s.authority = store, &authority{Store: store}
-	registry, compute, peers := factory.New(store, secrets), nexus.New(store, secrets), peer.New(store, secrets)
-	s.worker = app.NewWorker(store, app.Runtimes{Databases: nexus.NewDatabases(compute), Jobs: nexus.NewJobs(compute), Secrets: secrets, Registry: registry, Now: clock})
+	registry, peers := factory.New(store, secrets), peer.New(store, secrets)
+	runs := runtimeOf(s.engine, store, secrets, peers)
+	s.worker = app.NewWorker(store, app.Runtimes{Databases: runs.databases, Jobs: runs.jobs, Secrets: secrets, Registry: registry, Now: clock})
 	var signer domain.UpstreamSigner
 	var ca *stepca.CA
 	var nodes map[domain.Principal]string
@@ -143,11 +146,11 @@ func (s *service) open() {
 		must(s.T, err)
 		signer, nodes = ca, map[domain.Principal]string{"mtls:node-1": "node_1", "mtls:node-2": "node_2"}
 	}
-	s.upstream = app.NewUpstreamTLS(store, nexus.NewCredentialDrives(compute, peers.HTTP), signer, appSuffix, clock)
-	deployer := app.NewDeployer(store, registry, compute, secrets, clock).
+	s.upstream = app.NewUpstreamTLS(store, runs.drives, signer, appSuffix, clock)
+	deployer := app.NewDeployer(store, registry, runs.compute, secrets, clock).
 		With(s.worker, app.NewIngress(store, peers, peers).Verify(stepca.NewProber(ca))).Enroll(s.upstream)
 	s.Reconciler = app.NewReconciler(store, store, deployer)
-	service := app.NewService(s.authority, store, store)
+	service := app.NewService(s.authority, store, store).Limit(runs.check)
 	api := &httpapi.API{Health: app.NewHealth(store), Service: service, Tasks: app.NewTasks(service, store), Tokens: tokens{}, Upstream: s.upstream, Nodes: nodes}
 	s.handler = api.Server("").Handler
 	// TestTheNodeAPIOfTheDaemon has the real listener.
