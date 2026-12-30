@@ -4,8 +4,12 @@ package main
 
 import (
 	"encoding/json"
+	"io/fs"
 	"net/http/httptest"
+	"os"
+	"path"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -20,6 +24,13 @@ func TestEmbeddedUI(t *testing.T) {
 	if webui.Files() == nil {
 		t.Skip(`built without the UI: run "mise run web:build", and test with -tags ui`)
 	}
+	// Scope brings the theme: the bundle has no stylesheet of its own.
+	must(t, fs.WalkDir(webui.Files(), ".", func(name string, _ fs.DirEntry, err error) error {
+		if strings.EqualFold(path.Ext(name), ".css") {
+			t.Errorf("a stylesheet is in the bundle: %s", name)
+		}
+		return err
+	}))
 	eachService(t, func(s *service) {
 		handler := (&httpapi.API{Health: app.NewHealth(s.store), Version: "v1", UI: webui.Files()}).Server("").Handler
 		w := httptest.NewRecorder()
@@ -36,6 +47,27 @@ func TestEmbeddedUI(t *testing.T) {
 			s.Errorf("remoteEntry.js: %d, %d bytes of %q", w.Code, w.Body.Len(), kind)
 		}
 	})
+}
+
+// TestVoidablePinning keeps the Voidable packages at one exact version: Scope
+// shares its own @voidable/ui with the UI, and refuses one that has drifted.
+func TestVoidablePinning(t *testing.T) {
+	data, err := os.ReadFile("../../web/package.json")
+	must(t, err)
+	var manifest struct {
+		Dependencies    map[string]string `json:"dependencies"`
+		DevDependencies map[string]string `json:"devDependencies"`
+	}
+	must(t, json.Unmarshal(data, &manifest))
+	ui := manifest.Dependencies["@voidable/ui"]
+	if !regexp.MustCompile(`^\d+\.\d+\.\d+$`).MatchString(ui) {
+		t.Errorf("@voidable/ui is %q, not an exact X.Y.Z", ui)
+	}
+	for _, name := range []string{"@voidable/theme", "@voidable/cli"} {
+		if got := manifest.DevDependencies[name]; got != ui {
+			t.Errorf("%s is %q, but @voidable/ui is %q", name, got, ui)
+		}
+	}
 }
 
 // TestProjects asks for them as the UI does.

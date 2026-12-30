@@ -5,4 +5,4 @@
 set -euo pipefail
 
 go vet -tags ui ./web ./cmd/starport
-go test -tags ui -run 'TestEmbeddedUI' ./cmd/starport
+go test -tags ui -run 'TestEmbeddedUI|TestVoidable' ./cmd/starport
