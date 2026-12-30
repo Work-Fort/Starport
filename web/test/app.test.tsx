@@ -343,7 +343,7 @@ describe('an installation', () => {
     unmount(el);
     as('starport:write');
     await open(WIKI);
-    expect(await offered('revisions')).toEqual(['Stop', 'More actions', 'Roll back']);
+    expect(await offered('revisions')).toEqual(['Stop', 'More actions', 'Deploy revision', 'Roll back']);
     expect(await offered('database')).toEqual(['Stop', 'More actions', 'Create backup']);
     expect(menu()).toEqual(['Refresh']);
     unmount(el);
@@ -471,6 +471,236 @@ describe('an installation', () => {
   });
 });
 
+/** Types into the field with this label. */
+const fill = (label: string, value: string) => {
+  const field = dialog()!.querySelector(`void-field[label="${label}"]`)!;
+  return send(field.querySelector('void-input, void-textarea')!, 'void-input', { value });
+};
+const field = (label: string) => dialog()!.querySelector(`void-field[label="${label}"]`)!;
+const helper = (label: string) => field(label).querySelector('void-field-helper')!.textContent;
+const confirm = () => dialog()!.querySelector<HTMLElement & { disabled: boolean }>('void-button[type="submit"]')!;
+const UUID = /^[0-9a-f-]{36}$/;
+const IMAGE = { factory_repository_id: 'repo_wiki', digest: `sha256:${'c'.repeat(64)}` };
+const RELEASE = { components: [{ name: 'web', role: 'COMPONENT_ROLE_FRONT', image: IMAGE }] };
+const JOB = { name: 'seed', image: IMAGE, max_duration_sec: 60 };
+/** Gives these permissions on the project of the wiki, and accepts every change. */
+const accepting = (...permissions: string[]) => {
+  as(...permissions);
+  const access = instead;
+  instead = (call) => (call.method === 'POST' ? [202, { operation_id: 'spo_9' }] : access(call));
+};
+
+describe('New installation', () => {
+  it('creates one from a release', async () => {
+    accepting('starport:write');
+    await open();
+    await press('New installation');
+    expect(dialog()!.querySelector('void-dialog-title')!.textContent).toBe('New installation');
+    expect([...dialog()!.querySelectorAll('void-field')].map((f) => f.getAttribute('label'))).toEqual(['Project', 'Slug', 'Display name', 'Release spec (JSON)']);
+    expect(helper('Release spec (JSON)')).toBe('Paste a Starport release specification.');
+    expect(confirm().textContent).toBe('Create');
+    await fill('Slug', 'notes');
+    await fill('Release spec (JSON)', JSON.stringify(RELEASE));
+    expect(confirm().disabled).toBe(true); // it has no name yet
+    await fill('Display name', 'Team notes');
+    const before = calls.length;
+    await submit();
+    expect(dialog()).toBeNull();
+    expect(changes()).toEqual([
+      { method: 'POST', path: '/projects/prj_docs/installations', body: { idempotency_key: expect.stringMatching(UUID), slug: 'notes', display_name: 'Team notes', release: RELEASE } },
+    ]);
+    expect(calls.slice(before).some((c) => c.method === 'GET' && c.path.startsWith('/projects/prj_docs/installations?'))).toBe(true);
+  });
+
+  it('is offered for the projects that the caller may write to', async () => {
+    const project = (project_id: string, permissions: string[], installation_grants = {}) => ({ project_id, permissions, installation_grants });
+    let projects = [project('prj_docs', ['starport:read'], { spi_wiki01: ['starport:admin'] }), project('prj_web', ['starport:run_job'])];
+    instead = ({ path }) => (path === '/projects' ? { principal: 'user:ann', projects } : undefined);
+    await open();
+    expect(text()).toContain('Team wiki');
+    expect(buttons('New installation')).toEqual([]);
+    unmount(el);
+    projects = [project('prj_docs', ['starport:read']), project('prj_new', ['starport:write']), project('prj_web', ['starport:admin'])];
+    await open();
+    await press('New installation');
+    expect([...dialog()!.querySelectorAll('option')].map((o) => o.value)).toEqual(['prj_new', 'prj_web']);
+  });
+
+  it('says which part of the release is refused, and repeats it with the same key', async () => {
+    accepting('starport:write');
+    const accept = instead;
+    let refused = true;
+    instead = (call) =>
+      call.method === 'POST' && refused ? [400, { code: 'STARPORT_ERROR_CODE_INVALID_ARGUMENT', message: 'want a digest', field: 'release.components[0].image' }] : accept(call);
+    await open();
+    await press('New installation');
+    await fill('Slug', 'notes');
+    await fill('Display name', 'Team notes');
+    await fill('Release spec (JSON)', JSON.stringify(RELEASE));
+    await submit();
+    expect(dialog()!.querySelector('void-alert')!.textContent).toContain('release.components[0].image: want a digest');
+    refused = false;
+    await submit();
+    expect(dialog()).toBeNull();
+    const [first, second] = changes();
+    expect(second!.body).toEqual(first!.body);
+  });
+});
+
+describe('Deploy revision', () => {
+  it('rolls a release out from the generation that is shown', async () => {
+    accepting('starport:write');
+    await open(`${WIKI}?tab=revisions`);
+    await press('Deploy revision');
+    expect(dialog()!.querySelector('void-dialog-title')!.textContent).toBe('Deploy revision');
+    expect(helper('Release spec (JSON)')).toBe('Starts a rolling update for this installation.');
+    expect(confirm().textContent).toBe('Deploy');
+    await fill('Release spec (JSON)', JSON.stringify(RELEASE, null, 2));
+    await submit();
+    expect(dialog()).toBeNull();
+    expect(changes()).toEqual([{ method: 'POST', path: `${WIKI}/rollouts`, body: { idempotency_key: expect.stringMatching(UUID), expected_generation: '3', release: RELEASE } }]);
+  });
+
+  it('takes the request of the API too, but not its key or generation', async () => {
+    accepting('starport:write');
+    await open(`${WIKI}?tab=revisions`);
+    await press('Deploy revision');
+    await fill('Release spec (JSON)', JSON.stringify({ idempotency_key: 'old', expected_generation: '1', release: RELEASE }));
+    await submit();
+    expect(changes().map((c) => c.body)).toEqual([{ idempotency_key: expect.stringMatching(UUID), expected_generation: '3', release: RELEASE }]);
+  });
+});
+
+describe('Run job', () => {
+  const MAINTENANCE = 'ONE_SHOT_JOB_PURPOSE_AD_HOC_MAINTENANCE';
+  const BOOTSTRAP = 'ONE_SHOT_JOB_PURPOSE_AD_HOC_BOOTSTRAP';
+  const choosePurpose = (label: string) => {
+    const select = field('Purpose').querySelector('select')!;
+    select.value = [...select.options].find((o) => o.textContent === label)!.value;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    return settle();
+  };
+
+  it('runs a job once, for maintenance unless something else is chosen', async () => {
+    accepting('starport:read', 'starport:run_job');
+    await open(`${WIKI}?tab=jobs`);
+    await press('Run job');
+    expect(dialog()!.querySelector('void-dialog-title')!.textContent).toBe('Run one-shot job');
+    expect([...dialog()!.querySelectorAll('void-field')].map((f) => f.getAttribute('label'))).toEqual(['Purpose', 'Job spec (JSON)']);
+    expect([...field('Purpose').querySelectorAll('option')].map((o) => o.textContent)).toEqual(['Maintenance', 'Bootstrap']);
+    expect(helper('Job spec (JSON)')).toBe("Runs once using this installation's configuration.");
+    expect(confirm().textContent).toBe('Run job');
+    await fill('Job spec (JSON)', JSON.stringify(JOB));
+    await submit();
+    expect(dialog()).toBeNull();
+    await press('Run job');
+    await choosePurpose('Bootstrap');
+    await fill('Job spec (JSON)', JSON.stringify(JOB));
+    await submit();
+    const sent = (purpose: string) => ({ method: 'POST', path: `${WIKI}/jobs`, body: { idempotency_key: expect.stringMatching(UUID), expected_generation: '3', purpose, job: JOB } });
+    expect(changes()).toEqual([sent(MAINTENANCE), sent(BOOTSTRAP)]);
+  });
+
+  it('takes the purpose of the JSON over the one that is chosen', async () => {
+    accepting('starport:read', 'starport:run_job');
+    await open(`${WIKI}?tab=jobs`);
+    await press('Run job');
+    await fill('Job spec (JSON)', JSON.stringify({ purpose: BOOTSTRAP, job: JOB }));
+    await submit();
+    expect(changes().map((c) => c.body)).toEqual([expect.objectContaining({ purpose: BOOTSTRAP, job: JOB })]);
+  });
+
+  it('has another key for another purpose', async () => {
+    as('starport:read', 'starport:run_job');
+    const access = instead;
+    instead = (call) => (call.method === 'POST' ? [503, {}] : access(call));
+    await open(`${WIKI}?tab=jobs`);
+    await press('Run job');
+    await fill('Job spec (JSON)', JSON.stringify(JOB));
+    await submit();
+    await submit();
+    await choosePurpose('Bootstrap');
+    await submit();
+    const [first, again, other] = changes().map((c) => c.body.idempotency_key);
+    expect(again).toBe(first);
+    expect(other).not.toBe(first);
+  });
+});
+
+describe('the changes that take JSON', () => {
+  const PLACES = [
+    ['New installation', '', 'Release spec (JSON)'],
+    ['Deploy revision', `${WIKI}?tab=revisions`, 'Release spec (JSON)'],
+    ['Run job', `${WIKI}?tab=jobs`, 'Job spec (JSON)'],
+  ] as const;
+
+  it.each(PLACES)('%s is not offered to those who may only read', async (name, route) => {
+    as('starport:read');
+    await open(route);
+    expect(text()).toContain('Team wiki');
+    expect(buttons(name)).toEqual([]);
+  });
+
+  it.each(PLACES)('%s refuses what is not JSON', async (name, route, label) => {
+    accepting('starport:write', 'starport:run_job');
+    await open(route);
+    await press(name);
+    if (name === 'New installation') {
+      await fill('Slug', 'notes');
+      await fill('Display name', 'Team notes');
+    }
+    expect(field(label).hasAttribute('error')).toBe(false);
+    expect(confirm().disabled).toBe(true);
+    await fill(label, '{"components": [');
+    expect(field(label).getAttribute('error')).toBe('Enter valid JSON.');
+    await submit();
+    expect(changes()).toEqual([]);
+    await fill(label, '{}');
+    expect(field(label).hasAttribute('error')).toBe(false);
+    expect(confirm().disabled).toBe(false);
+    await fill(label, '{"componentz": []}'); // JSON, but with a typo
+    await submit();
+    expect(changes()).toEqual([]);
+    expect(dialog()!.querySelector('void-alert')!.textContent).toContain('componentz');
+  });
+
+  it('Run job needs the permission to run jobs, which admin does not include', async () => {
+    as('starport:admin');
+    await open(`${WIKI}?tab=jobs`);
+    expect(text()).toContain('migrate');
+    expect(buttons('Run job')).toEqual([]);
+  });
+
+  it('are not offered while the installation is uninstalled', async () => {
+    as('starport:admin', 'starport:run_job');
+    const access = instead;
+    instead = (call) => (call.path === WIKI ? { ...fixture('wiki'), uninstall_requested: true } : access(call));
+    await open(`${WIKI}?tab=revisions`);
+    expect(text()).toContain('spr_wiki0002');
+    expect(buttons('Deploy revision')).toEqual([]);
+    await go('jobs');
+    expect(text()).toContain('migrate');
+    expect(buttons('Run job')).toEqual([]);
+  });
+});
+
+describe('the details of a revision', () => {
+  it('are closed at first, and have the release as JSON', async () => {
+    as('starport:read');
+    await open(`${WIKI}?tab=revisions`);
+    const all = [...el.querySelectorAll('void-collapsible')];
+    expect(all).toHaveLength(2);
+    for (const c of all) {
+      expect(c.hasAttribute('open')).toBe(false);
+      expect(c.querySelector('void-collapsible-trigger')!.textContent).toBe('Show details');
+    }
+    const code = all[0]!.querySelector('void-collapsible-content void-code[language="json"] > pre > code')!.textContent!;
+    const { components } = fixture('wiki-revisions').revisions[0];
+    expect(JSON.parse(code)).toEqual({ components });
+    expect(code).toBe(JSON.stringify(JSON.parse(code), null, 2));
+  });
+});
+
 describe('the layout', () => {
   /** What people can operate in a row. A closed menu counts as its button. */
   const inline = (row: Element) =>
@@ -478,7 +708,7 @@ describe('the layout', () => {
   const ROWS = 'void-actions, void-toolbar, void-page-head, void-section-head, void-dialog-actions, void-alert-actions, void-card, tbody tr';
 
   it('never puts more than 4 controls in a row', async () => {
-    as('starport:admin');
+    as('starport:admin', 'starport:run_job');
     const seen = new Set<string>();
     for (const route of ['', ...['overview', 'revisions', 'operations', 'database', 'jobs'].map((t) => `${WIKI}?tab=${t}`)]) {
       await open(route);

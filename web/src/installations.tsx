@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 import { ComponentHealth, DatabaseState, IngressBindingState, type Installation, type InstallationStatus, type ManagedDatabase } from '@workfort/proto';
 import type { JSX } from '@solidjs/web';
-import { createMemo, createSignal, For, Show } from 'solid-js';
-import type { APIError, Client, Ref } from './client';
+import { createMemo, createSignal, For, Show, untrack } from 'solid-js';
+import { createKeys, type APIError, type Client, type Ref } from './client';
 import { on } from './events';
 import { binding, database, kind, lifecycle, UNKNOWN, visibility, type Color } from './format';
 import { Link } from './nav';
-import type { ProjectAccess } from './permissions';
+import { mayCreate, type ProjectAccess } from './permissions';
 import { createQuery } from './query';
 import { createStatuses } from './statuses';
 import { count, databaseOf, healthy, major, MISSING_SECRETS, restarts, UNHEALTHY, type Counts } from './summary';
-import { Button, Choice, Loading, Notice, PAGE_SIZE, Pages, State, Trouble } from './ui';
+import { ActionDialog, Button, Choice, isJSON, JSONText, Loading, Notice, PAGE_SIZE, Pages, State, Text, Trouble } from './ui';
 
 /** As many as are read. The service can't search, so the search is over these. */
 export const MOST = 1000;
@@ -91,6 +91,8 @@ export function Installations(props: { client: Client }) {
   // Kept while another project is read, so that the choice stays there.
   let known: ProjectAccess[] = [];
   const projects = createMemo(() => (known = answer().data?.projects ?? known));
+  const [creating, setCreating] = createSignal(false);
+  const writable = () => projects().filter(mayCreate).map((p) => p.project_id);
   const found = createMemo(() => (answer().data?.items ?? []).filter((i) => matches(i, search())));
   const statuses = createStatuses(props.client, () => answer().data?.items ?? []);
   const counts = createMemo(() => (statuses.complete() ? count(found(), statuses.of) : undefined));
@@ -108,6 +110,11 @@ export function Installations(props: { client: Client }) {
         <h1>Installations</h1>
         <void-actions>
           <Button onPress={refresh}>Refresh</Button>
+          <Show when={writable().length > 0}>
+            <Button variant="filled" onPress={() => setCreating(true)}>
+              New installation
+            </Button>
+          </Show>
         </void-actions>
       </void-page-head>
       <Show when={(answer().data?.projects.length ?? 0) > 0}>
@@ -189,7 +196,43 @@ export function Installations(props: { client: Client }) {
           </Show>
         </Show>
       </void-section>
+      <Show when={creating()}>
+        <NewDialog client={props.client} projects={writable()} project={project()} created={refresh} onClose={() => setCreating(false)} />
+      </Show>
     </>
+  );
+}
+
+function NewDialog(props: {
+  client: Client;
+  projects: string[];
+  /** The one that is looked at, if any. */
+  project: string;
+  created: () => void;
+  onClose: () => void;
+}) {
+  const [project, setProject] = createSignal(untrack(() => (props.projects.includes(props.project) ? props.project : props.projects[0]!)));
+  const [slug, setSlug] = createSignal('');
+  const [name, setName] = createSignal('');
+  const [release, setRelease] = createSignal('');
+  const keyFor = createKeys();
+  return (
+    <ActionDialog
+      title="New installation"
+      action="Create"
+      disabled={!slug().trim() || !name().trim() || !isJSON(release())}
+      run={async () => {
+        const wanted = { project: project(), slug: slug().trim(), displayName: name().trim() };
+        await props.client.create(wanted, keyFor(JSON.stringify([wanted, release()])), release());
+        props.created();
+      }}
+      onClose={props.onClose}
+    >
+      <Choice label="Project" value={project()} options={props.projects.map((id) => ({ value: id, label: id }))} onChange={setProject} />
+      <Text label="Slug" value={slug()} onInput={setSlug} required />
+      <Text label="Display name" value={name()} onInput={setName} required />
+      <JSONText label="Release spec (JSON)" helper="Paste a Starport release specification." value={release()} onInput={setRelease} />
+    </ActionDialog>
   );
 }
 

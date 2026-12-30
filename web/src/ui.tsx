@@ -89,6 +89,54 @@ export function Text(props: {
   );
 }
 
+/** Whether text is JSON, of whatever kind. */
+export function isJSON(text: string): boolean {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** A field for JSON. It says so when what it has is something else. */
+export function JSONText(props: { label: string; value: string; onInput: (value: string) => void; helper?: string }) {
+  return (
+    <void-field label={props.label} error={props.value.trim() && !isJSON(props.value) ? 'Enter valid JSON.' : undefined} required>
+      <void-textarea
+        rows={8}
+        autosize
+        max-rows={16}
+        autocomplete="off"
+        autocapitalize="off"
+        spellcheck="false"
+        required
+        prop:value={props.value}
+        ref={on<{ value: string }>('void-input', (d) => props.onInput(d.value))}
+      />
+      <Show when={props.helper}>
+        <void-field-helper>{props.helper}</void-field-helper>
+      </Show>
+    </void-field>
+  );
+}
+
+/** JSON to look into, closed at first. Scope brings the colors. */
+export function JSONDetails(props: { label: string; value: unknown }) {
+  return (
+    <void-collapsible>
+      <void-collapsible-trigger aria-label={props.label}>Show details</void-collapsible-trigger>
+      <void-collapsible-content>
+        <void-code language="json" wrap>
+          <pre>
+            <code>{JSON.stringify(props.value, null, 2)}</code>
+          </pre>
+        </void-code>
+      </void-collapsible-content>
+    </void-collapsible>
+  );
+}
+
 export interface Option {
   value: string;
   label: string;

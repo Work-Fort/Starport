@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-import { create, type DescMessage, type MessageInitShape, type MessageShape } from '@bufbuild/protobuf';
+import { create, fromJson, type DescMessage, type JsonValue, type MessageInitShape, type MessageShape } from '@bufbuild/protobuf';
 import {
   CreateDatabaseBackupRequestSchema,
+  CreateInstallationRequestSchema,
   fromWireJson,
   InstallationSchema,
   InstallationStatusSchema,
@@ -13,7 +14,9 @@ import {
   OperationSchema,
   RestoreDatabaseRequestSchema,
   RollbackRequestSchema,
+  RolloutRequestSchema,
   RotateDatabaseCredentialsRequestSchema,
+  RunOneShotJobRequestSchema,
   StarportErrorCode,
   StarportErrorSchema,
   StartInstallationRequestSchema,
@@ -22,6 +25,7 @@ import {
   UninstallInstallationRequestSchema,
   type DatabaseBackup,
   type Installation,
+  OneShotJobPurpose,
   type OneShotJobRun,
   type Operation,
   type ReleaseRevision,
@@ -74,6 +78,34 @@ export interface Change {
   expectedGeneration: bigint;
 }
 
+/** What a new installation is, besides its release. */
+export interface NewInstallation {
+  project: string;
+  slug: string;
+  displayName: string;
+}
+
+/**
+ * Reads what somebody typed into a request. If it doesn't have the member
+ * `part`, it is that member. Unlike in answers, unknown members are errors:
+ * they are typos.
+ */
+function typed<D extends DescMessage>(schema: D, text: string, part: string): MessageShape<D> {
+  const json = JSON.parse(text) as JsonValue;
+  const whole = typeof json === 'object' && json !== null && Object.hasOwn(json, part);
+  return fromJson(schema, whole ? json : { [part]: json });
+}
+
+/** Says which part of what was typed is wrong: the service's message alone doesn't. */
+async function located<T>(answer: Promise<T>): Promise<T> {
+  try {
+    return await answer;
+  } catch (err) {
+    if (err instanceof APIError && err.field) throw new APIError(err.status, `${err.field}: ${err.message}`, err.code, err.field);
+    throw err;
+  }
+}
+
 /** Longer than answers take; a request that hangs is a lost connection. */
 const TIMEOUT = 30_000;
 
@@ -121,9 +153,10 @@ export function createClient(apiBase: string) {
   async function ask<D extends DescMessage>(schema: D, path: string, signal?: AbortSignal): Promise<MessageShape<D>> {
     return fromWireJson(schema, (await call('GET', path, undefined, signal)) as never);
   }
-  async function change<D extends DescMessage>(r: Ref, path: string, schema: D, body: MessageInitShape<D>): Promise<Operation> {
-    return fromWireJson(OperationSchema, (await call('POST', one(r) + path, toWireJson(schema, create(schema, body)))) as never);
+  async function post<D extends DescMessage>(path: string, schema: D, body: MessageShape<D>): Promise<Operation> {
+    return fromWireJson(OperationSchema, (await call('POST', path, toWireJson(schema, body))) as never);
   }
+  const change = <D extends DescMessage>(r: Ref, path: string, schema: D, body: MessageInitShape<D>) => post(one(r) + path, schema, create(schema, body));
   const all = (project: string) => `/${encodeURIComponent(project)}/installations`;
   const one = (r: Ref) => `${all(r.project)}/${encodeURIComponent(r.id)}`;
   const paged = (path: string, page: PageRequest, more: Record<string, string> = {}) => {
@@ -169,6 +202,20 @@ export function createClient(apiBase: string) {
       return { items: m.jobRuns, next: m.nextPageToken };
     },
 
+    /** `release` is JSON: the release, or the request with it. */
+    create: async (n: NewInstallation, idempotencyKey: string, release: string) => {
+      const body = Object.assign(typed(CreateInstallationRequestSchema, release, 'release'), { idempotencyKey, slug: n.slug, displayName: n.displayName });
+      return located(post(all(n.project), CreateInstallationRequestSchema, body));
+    },
+    /** `release` is JSON: the release, or the request with it. */
+    rollout: async (r: Ref, c: Change, release: string) =>
+      located(post(`${one(r)}/rollouts`, RolloutRequestSchema, Object.assign(typed(RolloutRequestSchema, release, 'release'), c))),
+    /** `job` is JSON: the job, or the request with it. A purpose in that request replaces `purpose`. */
+    runJob: async (r: Ref, c: Change, purpose: OneShotJobPurpose, job: string) => {
+      const body = Object.assign(typed(RunOneShotJobRequestSchema, job, 'job'), c);
+      body.purpose ||= purpose;
+      return located(post(`${one(r)}/jobs`, RunOneShotJobRequestSchema, body));
+    },
     start: (r: Ref, c: Change) => change(r, '/start', StartInstallationRequestSchema, c),
     stop: (r: Ref, c: Change) => change(r, '/stop', StopInstallationRequestSchema, c),
     uninstall: (r: Ref, c: Change) => change(r, '/uninstall', UninstallInstallationRequestSchema, c),
