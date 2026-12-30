@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"fmt"
+	"os"
+	"strings"
+
+	"github.com/spf13/cobra"
+
+	"github.com/Work-Fort/Starport/internal/infra/apiclient"
+)
+
+// defaultURL is where a daemon without settings listens.
+const defaultURL = "http://127.0.0.1:17500"
+
+// connectionFlags are those of every command that calls a running Starport. Each is
+// also read from the environment.
+var connectionFlags = []struct{ name, fallback, usage string }{
+	{"url", defaultURL, "address of Starport"},
+	{"ca-cert", "", "file with the certificate authorities to trust instead of the system's (PEM)"},
+	{"client-cert", "", "file with the client certificate to sign in with (PEM); needs --client-key"},
+	{"client-key", "", "file with the key of --client-cert (PEM)"},
+	{"token-file", "", "file with the bearer token to sign in with"},
+}
+
+func envOf(flag string) string {
+	return "STARPORT_" + strings.ToUpper(strings.ReplaceAll(flag, "-", "_"))
+}
+
+// group is a command that only holds those below it, which all call Starport.
+func group(use, short string, below ...*cobra.Command) *cobra.Command {
+	c := &cobra.Command{Use: use, Short: short, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() }}
+	for _, f := range connectionFlags {
+		c.PersistentFlags().String(f.name, f.fallback, f.usage+" ("+envOf(f.name)+")")
+	}
+	c.PersistentFlags().Bool("json", false, "print the answer of the API as it is")
+	c.AddCommand(below...)
+	return c
+}
+
+// connect reads the flags, and the environment for those that aren't given.
+func connect(cmd *cobra.Command) (*apiclient.Client, error) {
+	get := func(name string) string {
+		flag := cmd.Flags().Lookup(name)
+		if env := os.Getenv(envOf(name)); env != "" && !flag.Changed {
+			return env
+		}
+		return flag.Value.String()
+	}
+	client, err := apiclient.New(apiclient.Config{URL: get("url"), CACert: get("ca-cert"), ClientCert: get("client-cert"),
+		ClientKey: get("client-key"), TokenFile: get("token-file")})
+	if err != nil {
+		return nil, err
+	}
+	if client.Exposed() {
+		cmd.PrintErrln("Warning: the token is sent without encryption. Use an https:// address if there is one.")
+	}
+	return client, nil
+}
+
+// reads returns a command that shows one resource. what finds it from the arguments.
+func reads(use, short string, args int, what func(cmd *cobra.Command, args []string) apiclient.Resource) *cobra.Command {
+	return &cobra.Command{Use: use, Short: short, Args: cobra.ExactArgs(args), RunE: func(cmd *cobra.Command, args []string) error {
+		client, err := connect(cmd)
+		if err != nil {
+			return err
+		}
+		answer, err := client.Read(cmd.Context(), what(cmd, args))
+		if err != nil {
+			return err
+		}
+		if raw, _ := cmd.Flags().GetBool("json"); raw {
+			_, err := fmt.Fprintf(cmd.OutOrStdout(), "%s\n", answer.JSON)
+			return err
+		}
+		text, err := answer.Text()
+		if err != nil {
+			return err
+		}
+		if err := text.Write(cmd.OutOrStdout()); err != nil {
+			return err
+		}
+		for _, note := range text.Notes {
+			cmd.PrintErrln(note)
+		}
+		return nil
+	}}
+}
+
+// inProject adds --project.
+func inProject(c *cobra.Command) *cobra.Command {
+	c.Flags().String("project", "", "ID of the project")
+	if err := c.MarkFlagRequired("project"); err != nil {
+		panic(err) // the flag is right above
+	}
+	return c
+}
+
+// paged adds the flags for one page of a list.
+func paged(c *cobra.Command) *cobra.Command {
+	c.Flags().Int("page-size", 0, "how many to show at most (default: Starport chooses)")
+	c.Flags().String("page-token", "", "where to go on, as the page before says")
+	return c
+}
+
+func pageOf(cmd *cobra.Command) apiclient.Page {
+	var p apiclient.Page
+	if cmd.Flags().Changed("page-size") {
+		n, _ := cmd.Flags().GetInt("page-size")
+		p.Size = &n
+	}
+	p.Token, _ = cmd.Flags().GetString("page-token")
+	return p
+}
+
+// readCommands show what the web UI shows.
+func readCommands() []*cobra.Command {
+	project := func(cmd *cobra.Command) string {
+		id, _ := cmd.Flags().GetString("project")
+		return id
+	}
+	one := func(use, short string, what func(apiclient.Ref) apiclient.Resource) *cobra.Command {
+		return inProject(reads(use+" <installation-id>", short, 1, func(cmd *cobra.Command, args []string) apiclient.Resource {
+			return what(apiclient.Ref{Project: project(cmd), Installation: args[0]})
+		}))
+	}
+	list := func(use, short string, what func(apiclient.Ref, apiclient.Page) apiclient.Resource) *cobra.Command {
+		return paged(inProject(reads(use+" <installation-id>", short, 1, func(cmd *cobra.Command, args []string) apiclient.Resource {
+			return what(apiclient.Ref{Project: project(cmd), Installation: args[0]}, pageOf(cmd))
+		})))
+	}
+	part := func(id, short string, what func(apiclient.Ref, string) apiclient.Resource) *cobra.Command {
+		return inProject(reads("get <installation-id> <"+id+">", short, 2, func(cmd *cobra.Command, args []string) apiclient.Resource {
+			return what(apiclient.Ref{Project: project(cmd), Installation: args[0]}, args[1])
+		}))
+	}
+	installations := paged(inProject(reads("list", "List the installations of a project", 0, func(cmd *cobra.Command, _ []string) apiclient.Resource {
+		uninstalled, _ := cmd.Flags().GetBool("include-uninstalled")
+		return apiclient.Installations(project(cmd), uninstalled, pageOf(cmd))
+	})))
+	installations.Flags().Bool("include-uninstalled", false, "also list those that were uninstalled")
+	return []*cobra.Command{
+		group("projects", "Show projects",
+			reads("list", "List the projects that you may read, and your permissions", 0, func(*cobra.Command, []string) apiclient.Resource { return apiclient.Projects() })),
+		group("installations", "Show installations",
+			installations,
+			one("get", "Show an installation", apiclient.Installation),
+			one("status", "Show the components, database, ingress and image pins of an installation", apiclient.Status)),
+		group("revisions", "Show the revisions of an installation",
+			list("list", "List revisions, the newest first", apiclient.Revisions),
+			part("revision-id", "Show a revision", apiclient.Revision)),
+		group("operations", "Show the operations of an installation",
+			list("list", "List operations, the newest first", apiclient.Operations),
+			part("operation-id", "Show an operation", apiclient.Operation)),
+		group("database", "Show the database of an installation",
+			list("backups", "List backups, the newest first", apiclient.Backups)),
+		group("jobs", "Show the job runs of an installation",
+			list("list", "List job runs, the newest first", apiclient.Jobs),
+			part("job-run-id", "Show a job run", apiclient.Job)),
+	}
+}

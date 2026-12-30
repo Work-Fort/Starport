@@ -203,6 +203,40 @@ the caller and the installation need access to a secret. If Nexus loses the file
 Starport checks the installation's access and gives it the same versions again, as
 long as it should run that revision. A new version is a new rollout.
 
+## Command line
+
+These commands show what the [web UI](#web-ui) shows, from a Starport that runs:
+
+```sh
+export STARPORT_URL=https://starport.example STARPORT_TOKEN_FILE=token
+starport projects list
+starport installations list --project prj_1
+starport installations status --project prj_1 spi_1
+```
+
+| Command | |
+|---|---|
+| `projects list` | the projects that you may read, and your permissions |
+| `installations list`, `get`, `status` | `list --include-uninstalled` also has those that were uninstalled |
+| `revisions list`, `get` | |
+| `operations list`, `get` | |
+| `database backups` | |
+| `jobs list`, `get` | |
+
+All but the first need `--project <id>`. After it come the ID of the installation, except
+for `installations list`, and for the other `get` commands the ID of the entry. Lists have
+`--page-size` and `--page-token`; if there is another page, its token is on standard error.
+
+| Flag | Environment | |
+|---|---|---|
+| `--url` | `STARPORT_URL` | address of Starport, by default `http://127.0.0.1:17500` |
+| `--token-file` | `STARPORT_TOKEN_FILE` | file with a bearer token |
+| `--client-cert`, `--client-key` | `STARPORT_CLIENT_CERT`, `STARPORT_CLIENT_KEY` | PEM files with a [client certificate](#client-certificates) and its key, for the address of `mtls-addr` |
+| `--ca-cert` | `STARPORT_CA_CERT` | PEM file with the certificate authorities to trust instead of the system's |
+| `--json` | | print the answer of the API as it is, for scripts |
+
+If something goes wrong the exit code is `1`, and standard error has the reason.
+
 ## Structure
 
 | Package | |
