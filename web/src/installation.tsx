@@ -22,7 +22,7 @@ import { Link, NavContext } from './nav';
 import { may, type Permission, type ProjectAccess } from './permissions';
 import { createQuery } from './query';
 import type { Tab } from './route';
-import { databaseOf, healthy, issues, major, restartColor, worst, type Issue } from './summary';
+import { databaseOf, healthy, issues, major, overall, restartColor, worst, type Issue } from './summary';
 import { ActionDialog, Button, isJSON, JSONText, Loading, MenuItem, More, Remark, Short, State, Table, Text, Trouble } from './ui';
 
 /** How often to look while an operation is under way, and otherwise. */
@@ -115,7 +115,7 @@ export function InstallationView(props: { client: Client; at: Ref; tab: Tab }) {
               <div>
                 <dt>State</dt>
                 <dd>
-                  <State is={lifecycle(status().lifecycleState)} />
+                  <State is={overall(i(), status())} />
                 </dd>
               </div>
               <Show when={desired(status().desiredState).label !== lifecycle(status().lifecycleState).label}>

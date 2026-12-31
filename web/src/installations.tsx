@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { ComponentHealth, DatabaseState, IngressBindingState, type Installation, type InstallationStatus, type ManagedDatabase } from '@workfort/proto';
+import { ComponentHealth, DatabaseState, IngressBindingState, type IngressBinding, type Installation, type InstallationStatus, type ManagedDatabase } from '@workfort/proto';
 import type { JSX } from '@solidjs/web';
 import { createMemo, createSignal, For, Show, untrack } from 'solid-js';
 import { createKeys, type APIError, type Client, type Ref } from './client';
@@ -9,14 +9,14 @@ import { Link } from './nav';
 import { mayCreate, type ProjectAccess } from './permissions';
 import { createQuery } from './query';
 import { createStatuses } from './statuses';
-import { count, databaseOf, healthy, major, MISSING_SECRETS, overall, restarts, UNHEALTHY, type Counts } from './summary';
+import { count, databaseOf, healthy, issues, major, MISSING_SECRETS, overall, restarts, UNHEALTHY, type Counts } from './summary';
 import { ActionDialog, Button, Choice, isJSON, JSONText, Loading, Notice, PAGE_SIZE, Pages, Remark, State, Text, Trouble } from './ui';
 
 /** As many as are read. The service can't search, so the search is over these. */
 export const MOST = 1000;
 const AT_ONCE = 4;
-/** How many addresses a card has room for. */
-const HOSTS = 2;
+/** How many addresses, or drifted pins, a card has room for. */
+const ROOM = 2;
 
 interface Found {
   items: Installation[];
@@ -283,7 +283,13 @@ function AppCard(props: { client: Client; installation: Installation; status: In
     ...(components().some((c) => c.secretsMissing) ? [MISSING_SECRETS] : []),
     ...(again() > 0 ? [restarts(again())] : []),
   ];
-  const routes = () => (status() ?? i()).ingress;
+  const found = createMemo(() => issues(i(), status()));
+  const drifted = () => found().filter((f) => f.topic === 'Image pins');
+  /** What to say about a route, if anything: its state, or that the hop behind it isn't verified. */
+  const about = (b: IngressBinding) =>
+    b.state !== IngressBindingState.BOUND ? [binding(b.state)] : (found().find((f) => f.topic === 'Upstream TLS' && f.part === (b.host || b.ingressSlot))?.is ?? []);
+  // Those with something to say first, so that it isn't among the ones left out.
+  const routes = createMemo(() => [...(status() ?? i()).ingress].sort((a, b) => Number(about(b).length > 0) - Number(about(a).length > 0)));
   const db = () => databaseOf(i(), status());
   return (
     <void-card padding="sm">
@@ -305,21 +311,19 @@ function AppCard(props: { client: Client; installation: Installation; status: In
                 <dd>
                   <Show when={routes().length > 0} fallback={<Quiet>No routes</Quiet>}>
                     <void-stack gap="tight">
-                      <For each={routes().slice(0, HOSTS)}>
+                      <For each={routes().slice(0, ROOM)}>
                         {(b) => (
                           <void-cluster justify="end">
                             <span>{b.host || UNKNOWN}</span>
                             <void-badge size="sm" variant="outline">
                               {visibility(b.visibility)}
                             </void-badge>
-                            <Show when={b.state !== IngressBindingState.BOUND}>
-                              <State is={binding(b.state)} />
-                            </Show>
+                            <For each={about(b)}>{(is) => <State is={is} />}</For>
                           </void-cluster>
                         )}
                       </For>
-                      <Show when={routes().length > HOSTS}>
-                        <Quiet>+{routes().length - HOSTS}</Quiet>
+                      <Show when={routes().length > ROOM}>
+                        <Quiet>+{routes().length - ROOM}</Quiet>
                       </Show>
                     </void-stack>
                   </Show>
@@ -352,6 +356,26 @@ function AppCard(props: { client: Client; installation: Installation; status: In
                   </Show>
                 </dd>
               </div>
+              <Show when={drifted().length > 0}>
+                <div>
+                  <dt>Image pins</dt>
+                  <dd>
+                    <void-stack gap="tight">
+                      <For each={drifted().slice(0, ROOM)}>
+                        {(f) => (
+                          <void-cluster justify="end">
+                            <span>{f.part}</span>
+                            <For each={f.is}>{(is) => <State is={is} />}</For>
+                          </void-cluster>
+                        )}
+                      </For>
+                      <Show when={drifted().length > ROOM}>
+                        <Quiet>+{drifted().length - ROOM}</Quiet>
+                      </Show>
+                    </void-stack>
+                  </dd>
+                </div>
+              </Show>
             </dl>
           </void-description-list>
           <Show when={status()?.currentOperationId}>
