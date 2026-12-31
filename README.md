@@ -177,10 +177,11 @@ and pin credentials of enrollments can't overlap. In Factory, grant
   repository of the installation. This needs Factory v0.4.0. Never use
   `registry:admin`: Starport can't tell, and doesn't need it.
 
-Only an app with a database, an ingress or jobs needs the rest:
+Only an app with a database, an ingress, jobs or images to import needs the rest:
 
 | | |
 |---|---|
+| `push_credential` | what [imports](#import-images) are pushed to Factory with. Its principal needs `registry:read` and `registry:write` on each repository that may be imported to, and nothing else. No other enrollment can have it, and it can't be the pin or pull credential |
 | `restore_cidr` | a second private network, where a restored database is checked |
 | `ingress_slots` | the routes and endpoints it may use. `access.mode` is `open` or `authenticated`, `proxy_sources` are the addresses that Pylon connects from |
 | `jobs` | images that may run once, with the exact secret versions. `purpose` is `pre_switch_migration`, `ad_hoc_bootstrap` or `ad_hoc_maintenance`, and `network` is the `network_cidr` |
@@ -318,6 +319,24 @@ rest. A repeated request gets its first
 operation, also when the generation has moved on. Only a stop or an uninstall is accepted
 while another operation is under way, and ends that one. While a restore, rotation,
 backup or ad hoc job is under way, nothing else is.
+
+<a id="import-images"></a>
+**Imports:** `artifact_imports` of a new installation or a rollout names images that an
+Armory catalog delivers, and the Factory repositories they go to. Starport copies them
+there before it pins or starts anything. A `catalog_source` is only shown, and copies nothing.
+
+- The catalog must be one that Pylon lists at `GET /api/catalog-sources`, so `pylon_url`
+  is needed. Any other is refused (`403`), and if Pylon gives no answer nothing is
+  accepted (`503`). There is no list of catalogs in Starport.
+- Requests can't name an address. Starport reads it from the catalog, uses HTTPS with the
+  certificate authorities of the system, and sends no credentials there.
+- The size and digest of each object are checked before any of the images is uploaded.
+  Factory only gets the blobs that it doesn't have, and the manifest byte for byte. The
+  registry of the publisher isn't used.
+- An import goes on after a restart. If an image isn't the one that was asked for, the
+  operation fails, and its error names the `field`.
+- Layers are on disk while they are copied, where temporary files are (`TMPDIR`). There must be
+  room for the images of two operations at once.
 
 **Reconciliation:** each change of an installation raises its generation, and
 records an operation in the same transaction. Every 5 seconds the reconciler goes on

@@ -174,7 +174,7 @@ func (w *importWorld) serveFactory(rw http.ResponseWriter, r *http.Request) {
 		for _, d := range append(m.Layers, m.Config) {
 			if _, ok := w.blobs[repo+"@"+d.Digest]; !ok {
 				w.Errorf("the manifest was uploaded before %s", d.Digest)
-				oci(400, "MANIFEST_BLOB_UNKNOWN")
+				oci(404, "MANIFEST_BLOB_UNKNOWN")
 				return
 			}
 		}

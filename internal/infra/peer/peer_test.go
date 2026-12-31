@@ -123,3 +123,38 @@ func TestNewerPylon(t *testing.T) {
 		t.Errorf("%+v, %v", e, err)
 	}
 }
+
+func TestCatalogSources(t *testing.T) {
+	for name, c := range map[string]struct {
+		status int
+		body   string
+		want   error
+	}{
+		"approved":  {200, `{"catalog_sources":[{"id":"official","url":"https://armory.example/catalog.json"}]}`, nil},
+		"forbidden": {403, `{"code":"forbidden"}`, domain.ErrUnavailable},
+		"none":      {404, `{"code":"not_found"}`, domain.ErrUnavailable},
+		"broken":    {500, ``, domain.ErrUnavailable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/api/catalog-sources" {
+					t.Errorf("got %s %s", r.Method, r.URL)
+				}
+				w.WriteHeader(c.status)
+				_, _ = w.Write([]byte(c.body))
+			}))
+			defer server.Close()
+			client, err := NewClient(server.URL, server.Client())
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := NewPylon(client).CatalogSources(t.Context())
+			if !errors.Is(err, c.want) {
+				t.Fatal(err)
+			}
+			if c.want == nil && (len(got) != 1 || got[0].ID != "official" || got[0].URL != "https://armory.example/catalog.json") {
+				t.Errorf("got %v", got)
+			}
+		})
+	}
+}

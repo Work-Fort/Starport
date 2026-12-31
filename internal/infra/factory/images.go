@@ -138,13 +138,19 @@ func (t *target) send(ctx context.Context, method, ref string, body io.Reader, s
 		return nil, err
 	}
 	req.ContentLength = size
-	req.Header.Set("Authorization", "Bearer "+t.token)
+	if t.token != "" {
+		req.Header.Set("Authorization", "Bearer "+t.token)
+	}
 	if mediaType != "" {
 		req.Header.Set("Content-Type", mediaType)
 	}
 	res, err := t.transfers.Do(req)
 	if err != nil {
 		end()
+		var u *url.Error
+		if errors.As(err, &u) {
+			err = u.Err // without the address, which may be a link that gives access
+		}
 		return nil, fmt.Errorf("factory: %w: %w", domain.ErrUnavailable, err)
 	}
 	res.Body = closing{res.Body, end}
@@ -165,15 +171,14 @@ func refused(res *http.Response) error {
 		code = out.Errors[0].Code
 	}
 	kind := domain.ErrUnavailable
-	switch res.StatusCode {
-	case http.StatusUnauthorized, http.StatusForbidden: // the token is new, so it lacks the grant
+	switch {
+	case code == unknownBlob: // it was removed meanwhile, so it is uploaded next time
+	case res.StatusCode == http.StatusUnauthorized, res.StatusCode == http.StatusForbidden: // the token is new, so it lacks the grant
 		kind = domain.ErrPermissionDenied
-	case http.StatusNotFound:
+	case res.StatusCode == http.StatusNotFound:
 		kind = domain.ErrNotFound
-	case http.StatusBadRequest, http.StatusRequestEntityTooLarge:
-		if code != unknownBlob { // which was removed meanwhile, so it is uploaded next time
-			kind = domain.ErrInvalid
-		}
+	case res.StatusCode == http.StatusBadRequest, res.StatusCode == http.StatusRequestEntityTooLarge:
+		kind = domain.ErrInvalid
 	}
 	return &registryRefusal{res.StatusCode, code, kind}
 }
@@ -248,6 +253,12 @@ func (c *Client) document(ctx context.Context, e domain.Enrollment, repo, path, 
 	if err != nil {
 		return nil, err
 	}
+	if res.StatusCode == http.StatusTemporaryRedirect {
+		_ = res.Body.Close()
+		if res, err = t.follow(ctx, res.Header.Get("Location")); err != nil {
+			return nil, err
+		}
+	}
 	if res.StatusCode != http.StatusOK {
 		return nil, refused(res)
 	}
@@ -259,6 +270,25 @@ func (c *Client) document(ctx context.Context, e domain.Enrollment, repo, path, 
 		return nil, fmt.Errorf("factory answered with another object: %w", domain.ErrUnavailable)
 	}
 	return raw, nil
+}
+
+// follow gets a blob from the storage where Factory keeps it. The link is all that takes:
+// nobody but Factory gets the token.
+func (t *target) follow(ctx context.Context, link string) (*http.Response, error) {
+	to, err := url.Parse(link)
+	if err != nil || to.Host == "" || to.Scheme != "https" && to.Scheme != t.base.Scheme {
+		return nil, fmt.Errorf("factory leads nowhere: %w", domain.ErrUnavailable)
+	}
+	storage := &target{Client: t.Client, base: to}
+	res, err := storage.send(ctx, http.MethodGet, link, nil, 0, "")
+	if err != nil {
+		return nil, err
+	}
+	if res.StatusCode != http.StatusOK {
+		_ = res.Body.Close()
+		return nil, fmt.Errorf("factory's storage answered %d: %w", res.StatusCode, domain.ErrUnavailable)
+	}
+	return res, nil
 }
 
 // Manifest implements domain.ImageStore.
