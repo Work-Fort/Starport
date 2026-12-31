@@ -209,15 +209,15 @@ function AppPage(props: { client: Client; app: App; about: JSX.Element }) {
   const [asking, setAsking] = createSignal(false);
   const [accepted, setAccepted] = createSignal<Accepted | undefined>(undefined);
   const against = obstacles(e);
-  const facts: [string, JSX.Element][] = [
-    ['Version', e.version],
-    ['Category', e.category],
-    ['Author', e.author?.name],
-    ['License', e.license],
-    ['Catalog', app.source.name || app.source.url],
-    ['Source', <Outside to={e.repoUrl} />],
-    ['Docs', <Outside to={e.docsUrl} />],
-  ];
+  const facts = [
+    { name: 'Version', value: e.version },
+    { name: 'Category', value: e.category },
+    { name: 'Author', value: e.author?.name },
+    { name: 'License', value: e.license },
+    { name: 'Catalog', value: app.source.name || app.source.url },
+    { name: 'Source', value: website(e.repoUrl), link: true },
+    { name: 'Docs', value: website(e.docsUrl), link: true },
+  ].filter((f) => f.value);
   return (
     <>
       <AppHead name={label(e)} tagline={e.tagline}>
@@ -247,94 +247,85 @@ function AppPage(props: { client: Client; app: App; about: JSX.Element }) {
         <void-description-list layout="grid" columns="4">
           <dl>
             <For each={facts}>
-              {([name, value]) => (
+              {(f) => (
                 <div>
-                  <dt>{name}</dt>
-                  <dd>{value || UNKNOWN}</dd>
+                  <dt>{f.name}</dt>
+                  <dd>{f.link ? <Outside to={f.value!} /> : f.value}</dd>
                 </div>
               )}
             </For>
           </dl>
         </void-description-list>
-        <Part title="Images">
-          <Table
-            label="Images"
-            items={e.releaseArtifacts?.platforms ?? []}
-            empty="No images"
-            head={
-              <>
-                <th>Platform</th>
-                <th>Size</th>
-                <th>Digest</th>
-              </>
-            }
-          >
-            {(p) => (
-              <tr>
-                <td>{p.platform}</td>
-                <td>{bytes(p.totalSizeBytes)}</td>
-                <td>
-                  <Short value={p.platformManifestDigest} />
-                </td>
-              </tr>
-            )}
-          </Table>
+        <Part
+          title="Images"
+          items={e.releaseArtifacts?.platforms}
+          head={
+            <>
+              <th>Platform</th>
+              <th>Size</th>
+              <th>Digest</th>
+            </>
+          }
+        >
+          {(p) => (
+            <tr>
+              <td>{p.platform}</td>
+              <td>{bytes(p.totalSizeBytes)}</td>
+              <td>
+                <Short value={p.platformManifestDigest} />
+              </td>
+            </tr>
+          )}
         </Part>
-        <Part title="Variables">
-          <Table
-            label="Variables"
-            items={e.container?.env ?? []}
-            empty="No variables"
-            head={
-              <>
-                <th>Name</th>
-                <th>Needed</th>
-                <th>Secret</th>
-                <th>Default</th>
-                <th>About</th>
-              </>
-            }
-          >
-            {(v) => (
-              <tr>
-                <td>
-                  <code>{v.name}</code>
-                </td>
-                <td>{yes(isSecret(v) ? needsSecret(v) : (v.required ?? false))}</td>
-                <td>{yes(isSecret(v))}</td>
-                <td>{v.default || UNKNOWN}</td>
-                <td>{v.description || UNKNOWN}</td>
-              </tr>
-            )}
-          </Table>
+        <Part
+          title="Variables"
+          items={e.container?.env}
+          head={
+            <>
+              <th>Name</th>
+              <th>Needed</th>
+              <th>Secret</th>
+              <th>Default</th>
+              <th>About</th>
+            </>
+          }
+        >
+          {(v) => (
+            <tr>
+              <td>
+                <code>{v.name}</code>
+              </td>
+              <td>{yes(isSecret(v) ? needsSecret(v) : (v.required ?? false))}</td>
+              <td>{yes(isSecret(v))}</td>
+              <td>{v.default || UNKNOWN}</td>
+              <td>{v.description || UNKNOWN}</td>
+            </tr>
+          )}
         </Part>
-        <Part title="Volumes">
-          <Table
-            label="Volumes"
-            items={e.container?.volumes ?? []}
-            empty="No volumes"
-            head={
-              <>
-                <th>Name</th>
-                <th>Path</th>
-                <th>Kind</th>
-                <th>Needed</th>
-                <th>About</th>
-              </>
-            }
-          >
-            {(v) => (
-              <tr>
-                <td>{v.name}</td>
-                <td>
-                  <code>{v.mountPath}</code>
-                </td>
-                <td>{v.kind}</td>
-                <td>{yes(!optional(v))}</td>
-                <td>{v.description || UNKNOWN}</td>
-              </tr>
-            )}
-          </Table>
+        <Part
+          title="Volumes"
+          items={e.container?.volumes}
+          head={
+            <>
+              <th>Name</th>
+              <th>Path</th>
+              <th>Kind</th>
+              <th>Needed</th>
+              <th>About</th>
+            </>
+          }
+        >
+          {(v) => (
+            <tr>
+              <td>{v.name}</td>
+              <td>
+                <code>{v.mountPath}</code>
+              </td>
+              <td>{v.kind}</td>
+              <td>{yes(!optional(v))}</td>
+              <td>{v.description || UNKNOWN}</td>
+            </tr>
+          )}
         </Part>
       </void-stack>
       <Show when={asking()}>
@@ -344,26 +335,30 @@ function AppPage(props: { client: Client; app: App; about: JSX.Element }) {
   );
 }
 
-function Part(props: { title: string; children: JSX.Element }) {
+/** A table with its title, if there is anything in it. */
+function Part<T>(props: { title: string; items: readonly T[] | undefined; head: JSX.Element; children: (item: T) => JSX.Element }) {
   return (
-    <void-section gap="inside">
-      <void-section-head>
-        <h2>{props.title}</h2>
-      </void-section-head>
-      {props.children}
-    </void-section>
+    <Show when={(props.items?.length ?? 0) > 0}>
+      <void-section gap="inside">
+        <void-section-head>
+          <h2>{props.title}</h2>
+        </void-section-head>
+        <Table label={props.title} items={props.items!} empty="" head={props.head}>
+          {props.children}
+        </Table>
+      </void-section>
+    </Show>
   );
 }
 
-/** A link that a catalog gives, if it is one to a website. */
-function Outside(props: { to: string | undefined }) {
-  const to = props.to ?? '';
+/** An address that a catalog gives, if it is one of a website. */
+const website = (address: string | undefined) => (/^https?:\/\//i.test(address ?? '') ? address : undefined);
+
+function Outside(props: { to: string }) {
   return (
-    <Show when={/^https?:\/\//i.test(to)} fallback={UNKNOWN}>
-      <a href={to} target="_blank" rel="noopener noreferrer">
-        {to.replace(/^https?:\/\//i, '')}
-      </a>
-    </Show>
+    <a href={props.to} target="_blank" rel="noopener noreferrer">
+      {props.to.replace(/^https?:\/\//i, '')}
+    </a>
   );
 }
 
@@ -481,8 +476,9 @@ function InstallDialog(props: { client: Client; app: App; projects: string[]; ac
         <Choice
           label="Platform"
           value={inputs().platform}
-          options={[{ value: '', label: UNKNOWN }, ...platforms(e).map((p) => ({ value: p, label: p }))]}
+          options={[{ value: '', label: '' }, ...platforms(e).map((p) => ({ value: p, label: p }))]}
           onChange={(platform) => change({ platform })}
+          required
         />
       </Show>
       <For each={settings}>

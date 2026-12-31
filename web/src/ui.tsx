@@ -147,9 +147,9 @@ export interface Option {
   label: string;
 }
 
-export function Choice(props: { label: string; value: string; options: readonly Option[]; onChange: (value: string) => void; helper?: string }) {
+export function Choice(props: { label: string; value: string; options: readonly Option[]; onChange: (value: string) => void; helper?: string; required?: boolean }) {
   return (
-    <void-field label={props.label}>
+    <void-field label={props.label} required={props.required}>
       <void-select>
         <select onChange={(e: Event) => props.onChange((e.currentTarget as HTMLSelectElement).value)}>
           <For each={props.options} keyed={(o: Option) => o.value}>
@@ -311,9 +311,12 @@ export function ActionDialog(props: {
           <void-stack gap="stack">
             {props.children}
             <Show when={error()}>
-              <Notice color="error" title={error()!.title}>
-                <Lines items={error()!.lines} />
-              </Notice>
+              {/* In a long dialog it is out of sight, below what is being looked at. */}
+              <div ref={(el) => requestAnimationFrame(() => el.scrollIntoView?.({ block: 'nearest' }))}>
+                <Notice color="error" title={error()!.title}>
+                  <Lines items={error()!.lines} />
+                </Notice>
+              </div>
             </Show>
           </void-stack>
         </void-dialog-body>

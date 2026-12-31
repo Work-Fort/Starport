@@ -187,7 +187,8 @@ describe('the app catalog', () => {
     await settle();
     expect(window.location.pathname).toBe(`/forts/home/starport${PAGE}`);
     expect(el.querySelector('h1')!.textContent).toBe('Wiki');
-    for (const what of ['1.2.0', 'Example apps', 'linux/arm64', '2 KiB', 'SIGNING_KEY', 'Who signs people in', 'No volumes']) expect(text()).toContain(what);
+    for (const what of ['1.2.0', 'Example apps', 'linux/arm64', '2 KiB', 'SIGNING_KEY', 'Who signs people in']) expect(text()).toContain(what);
+    expect([...el.querySelectorAll('h2')].map((h) => h.textContent)).toEqual(['Images', 'Variables']); // it has no volumes
     // Links are the catalog's: only those to websites are links.
     expect([...el.querySelectorAll('a[target]')].map((a) => a.getAttribute('href'))).toEqual(['https://example.com/wiki']);
   });
