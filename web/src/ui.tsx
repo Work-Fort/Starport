@@ -416,6 +416,15 @@ export function State(props: { is: Named }) {
   );
 }
 
+/** Like State, but plain text when there is nothing to point out. */
+export function Remark(props: { is: Named }) {
+  return (
+    <Show when={props.is.color !== 'default'} fallback={<span>{props.is.label}</span>}>
+      <State is={props.is} />
+    </Show>
+  );
+}
+
 /** An ID or digest, cut short; the whole is its title. */
 export function Short(props: { value: string }) {
   return <Show when={props.value} fallback={UNKNOWN}><code title={props.value}>{short(props.value)}</code></Show>;

@@ -208,6 +208,52 @@ describe('the installations', () => {
     expect(wiki.querySelector('void-progress')!.hasAttribute('indeterminate')).toBe(true);
   });
 
+  /** The wiki, running, with this about its second component. */
+  const running = (worker: object, more: object = {}) => {
+    const status = fixture('wiki-status');
+    instead = ({ path }) => (path === `${WIKI}/status` ? { ...status, components: [{ ...status.components[0], restarts: 0 }, { ...status.components[1], restarts: 0, ...worker }], ...more } : undefined);
+    return open();
+  };
+  const head = (name: string) => {
+    const state = card(name).querySelector('void-card-header > void-state')!;
+    return [state.textContent!.trim(), state.getAttribute('color')];
+  };
+
+  it('say in the card header that a running app needs attention', async () => {
+    await running({});
+    expect(head('Team wiki')).toEqual(['Running', 'success']);
+    unmount(el);
+    await running({ health: 'COMPONENT_HEALTH_UNHEALTHY' });
+    expect(head('Team wiki')).toEqual(['Needs attention', 'error']);
+    expect(strip()['Needs attention']).toBe('1');
+    unmount(el);
+    // Only a warning: the hop to the app isn't verified.
+    await running({}, { ingress: [{ ...fixture('wiki-status').ingress[0], protected_hop_verified: false }] });
+    expect(head('Team wiki')).toEqual(['Needs attention', 'warning']);
+    unmount(el);
+    // Another state than running says enough by itself.
+    instead = troubled;
+    await open();
+    expect(head('Team wiki')).toEqual(['Failed', 'error']);
+  });
+
+  it.each([
+    [1, '1 restart', false],
+    [2, '2 restarts', false],
+    [3, '3 restarts', true],
+  ])('and the overview show %i restarts as a warning only from 3 on', async (n, label, warns) => {
+    const warnings = (within: Element) => [...within.querySelectorAll('void-state[color=warning]')].map((s) => s.textContent!.trim());
+    await running({ restarts: n });
+    expect(facts(card('Team wiki')).Components).toBe(`2 of 2 healthy${label}`);
+    expect(warnings(card('Team wiki'))).toEqual(warns ? [label] : []);
+    expect(head('Team wiki')).toEqual(['Running', 'success']);
+    unmount(el);
+    await open(WIKI);
+    const shown = [...part('Components').querySelectorAll('dl > div')].filter((d) => d.querySelector('dt')!.textContent === 'Restarts');
+    expect(shown.map((d) => d.querySelector('dd')!.textContent)).toEqual(['0', String(n)]);
+    expect(warnings(part('Components'))).toEqual(warns ? [String(n)] : []);
+  });
+
   it('follow only what is under way, until it ends', async () => {
     let busy = true;
     instead = (call) => (busy ? troubled(call) : undefined);
@@ -732,6 +778,9 @@ describe('the layout', () => {
   it('keeps the filters to a project, a search and a switch', async () => {
     await open();
     expect(inline(el.querySelector('void-toolbar')!).map((c) => c.localName)).toEqual(['void-select', 'void-input', 'void-switch']);
+    // Its label is beside the switch, not above it.
+    expect(el.querySelector('void-switch')!.textContent!.trim()).toBe('Include uninstalled');
+    expect(el.querySelector('void-switch')!.closest('void-field')).toBeNull();
   });
 });
 
