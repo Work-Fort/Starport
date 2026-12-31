@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 import { create, fromJson, type DescMessage, type JsonValue, type MessageInitShape, type MessageShape } from '@bufbuild/protobuf';
 import {
+  CatalogSchema,
   CreateDatabaseBackupRequestSchema,
   CreateInstallationRequestSchema,
   fromWireJson,
   InstallationSchema,
   InstallationStatusSchema,
+  ListCatalogSourcesResponseSchema,
   ListDatabaseBackupsResponseSchema,
   ListInstallationsResponseSchema,
   ListOneShotJobRunsResponseSchema,
@@ -23,6 +25,9 @@ import {
   StopInstallationRequestSchema,
   toWireJson,
   UninstallInstallationRequestSchema,
+  type Catalog,
+  type CatalogSource,
+  type CreateInstallationRequest,
   type DatabaseBackup,
   type Installation,
   OneShotJobPurpose,
@@ -112,19 +117,24 @@ const TIMEOUT = 30_000;
 export type Client = ReturnType<typeof createClient>;
 
 export function createClient(apiBase: string) {
-  const base = `${apiBase.replace(/\/+$/, '')}/api/v1/projects`;
+  const service = apiBase.replace(/\/+$/, '');
+  const base = `${service}/api/v1/projects`;
+  // What Pylon says is beside the services of a Fort: /forts/{fort}/api/catalog-sources.
+  const sources = `${service ? service.replace(/\/[^/]*$/, '') : '/api'}/catalog-sources`;
 
-  async function call(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<unknown> {
+  /** `init` is for addresses other than those of the service. */
+  async function fetchJSON(method: string, address: string, body?: unknown, signal?: AbortSignal, init?: RequestInit): Promise<unknown> {
     let response: Response;
     let text: string;
     try {
       const limit = AbortSignal.timeout(TIMEOUT);
-      response = await fetch(base + path, {
+      response = await fetch(address, {
         method,
         headers: { Accept: 'application/json', ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
         body: body === undefined ? undefined : JSON.stringify(body),
         credentials: 'same-origin', // Scope's proxy signs the user in
         signal: signal ? AbortSignal.any([signal, limit]) : limit,
+        ...init,
       });
       text = await response.text();
     } catch (err) {
@@ -149,6 +159,7 @@ export function createClient(apiBase: string) {
     }
     return answer;
   }
+  const call = (method: string, path: string, body?: unknown, signal?: AbortSignal) => fetchJSON(method, base + path, body, signal);
 
   async function ask<D extends DescMessage>(schema: D, path: string, signal?: AbortSignal): Promise<MessageShape<D>> {
     return fromWireJson(schema, (await call('GET', path, undefined, signal)) as never);
@@ -201,6 +212,20 @@ export function createClient(apiBase: string) {
       const m = await ask(ListOneShotJobRunsResponseSchema, paged(`${one(r)}/jobs`, page), signal);
       return { items: m.jobRuns, next: m.nextPageToken };
     },
+
+    /** The catalogs that the Fort approves, by its Pylon. */
+    catalogSources: async (signal?: AbortSignal): Promise<CatalogSource[]> =>
+      fromWireJson(ListCatalogSourcesResponseSchema, (await fetchJSON('GET', sources, undefined, signal)) as never).catalogSources,
+    /** Reads a catalog where it is. It gets no credentials, and can't lead elsewhere. */
+    catalog: async (address: string, signal?: AbortSignal): Promise<Catalog> => {
+      const answer = await fetchJSON('GET', address, undefined, signal, { credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer' });
+      const catalog = fromWireJson(CatalogSchema, answer as never);
+      if (catalog.schemaVersion !== 1) throw new APIError(502, "the catalog can't be read");
+      return catalog;
+    },
+    /** Installs an app of a catalog. */
+    install: (project: string, idempotencyKey: string, request: CreateInstallationRequest) =>
+      located(post(all(project), CreateInstallationRequestSchema, { ...request, idempotencyKey })),
 
     /** `release` is JSON: the release, or the request with it. */
     create: async (n: NewInstallation, idempotencyKey: string, release: string) => {

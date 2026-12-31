@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 import { ComponentHealth, DatabaseState, IngressBindingState, type IngressBinding, type Installation, type InstallationStatus, type ManagedDatabase } from '@workfort/proto';
 import type { JSX } from '@solidjs/web';
-import { createMemo, createSignal, For, Show, untrack } from 'solid-js';
+import { createMemo, createSignal, For, Show, untrack, useContext } from 'solid-js';
 import { createKeys, type APIError, type Client, type Ref } from './client';
 import { on } from './events';
 import { binding, database, kind, UNKNOWN, visibility, type Color } from './format';
-import { Link } from './nav';
+import { Link, NavContext } from './nav';
 import { mayCreate, type ProjectAccess } from './permissions';
 import { createQuery } from './query';
 import { createStatuses } from './statuses';
@@ -77,6 +77,7 @@ export function matches(i: Installation, search: string): boolean {
 }
 
 export function Installations(props: { client: Client }) {
+  const nav = useContext(NavContext);
   const [project, setProject] = createSignal('');
   const [uninstalled, setUninstalled] = createSignal(false);
   const [search, setSearch] = createSignal('');
@@ -110,6 +111,7 @@ export function Installations(props: { client: Client }) {
         <h1>Installations</h1>
         <void-actions>
           <Button onPress={refresh}>Refresh</Button>
+          <Button onPress={() => nav.go({ view: 'catalog' })}>Browse catalog</Button>
           <Show when={writable().length > 0}>
             <Button variant="filled" onPress={() => setCreating(true)}>
               New installation

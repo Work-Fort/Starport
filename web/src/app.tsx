@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { createMemo, createSignal, onCleanup, Show } from 'solid-js';
+import { CatalogView } from './shop';
 import type { Client } from './client';
 import { InstallationView } from './installation';
 import { Installations } from './installations';
@@ -40,10 +41,22 @@ export function App(props: { client: Client; fort?: string; route?: string }) {
     const p = place();
     return p.view === 'installation' ? p.tab : 'overview';
   };
+  const app = () => {
+    const p = place();
+    return p.view === 'catalog' ? p.of : undefined;
+  };
   return (
     <NavContext value={nav}>
       <void-page width="full">
-        <Show when={shown()} keyed fallback={<Installations client={props.client} />}>
+        <Show
+          when={shown()}
+          keyed
+          fallback={
+            <Show when={place().view === 'catalog'} fallback={<Installations client={props.client} />}>
+              <CatalogView client={props.client} of={app()} />
+            </Show>
+          }
+        >
           {(key: string) => {
             const [project, id] = JSON.parse(key) as [string, string];
             return <InstallationView client={props.client} at={{ project, id }} tab={tab()} />;

@@ -542,6 +542,12 @@ shows it at `/starport`: installations with their components, ingress, image pin
 revisions, operations, database and jobs. It can do what the person who is signed in to
 Scope may do in the API.
 
+It also finds [apps in catalogs](#apps-from-a-catalog) and installs them, by the same rules as
+`starport install`. Which catalogs the Fort approves comes from Pylon's `GET /api/catalog-sources`,
+which the UI asks for at `/forts/<fort>/api/catalog-sources`, beside the services. The browser
+reads each catalog itself and without credentials, so the catalog has to allow that with
+`Access-Control-Allow-Origin`.
+
 `GET /api/v1/projects` tells callers in which projects they may read something, and which
 permissions they have there. Without any the list is empty:
 
@@ -562,6 +568,7 @@ checks a built `Dockerfile.postgres` with docker, as CI does.
 
 The UI is in `web`: SolidJS with the components of `@voidable/ui`, and no CSS of its own.
 `mise run web:build` builds it, and `build:release` embeds that. `mise run build:dev`
-leaves it out. For `pnpm dev` in `web`, set `STARPORT_URL` to a running Starport; requests
-are sent on without signing in, which Scope does otherwise. `web/public/mfe-verify.json`
+leaves it out. For `pnpm dev` in `web`, set `STARPORT_URL` to a running Starport, and
+`STARPORT_PYLON_URL` to a Pylon for the catalogs; requests are sent on
+without signing in, which Scope does otherwise. `web/public/mfe-verify.json`
 has made-up data and journeys for Scope's verifier of microfrontends.

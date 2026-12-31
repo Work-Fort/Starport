@@ -121,17 +121,22 @@ export function JSONText(props: { label: string; value: string; onInput: (value:
   );
 }
 
-/** JSON to look into, closed at first. Scope brings the colors. */
-export function JSONDetails(props: { label: string; value: unknown }) {
+/** JSON to look into, closed at first. Scope brings the colors. `text` replaces the usual words. */
+export function JSONDetails(props: { label: string; value: unknown; text?: string }) {
   return (
     <void-collapsible>
-      <void-collapsible-trigger aria-label={props.label}>Show details</void-collapsible-trigger>
+      <void-collapsible-trigger aria-label={props.label}>{props.text ?? 'Show details'}</void-collapsible-trigger>
       <void-collapsible-content>
-        <void-code language="json" wrap>
-          <pre>
-            <code>{JSON.stringify(props.value, null, 2)}</code>
-          </pre>
-        </void-code>
+        {/* Made anew for another value: what colors it may have changed what is inside. */}
+        <Show when={JSON.stringify(props.value, null, 2)} keyed>
+          {(json: string) => (
+            <void-code language="json" wrap>
+              <pre>
+                <code>{json}</code>
+              </pre>
+            </void-code>
+          )}
+        </Show>
       </void-collapsible-content>
     </void-collapsible>
   );
@@ -205,12 +210,12 @@ export function trouble(error: APIError | undefined): string {
 }
 
 /** Why a question has no answer, or none that is new. */
-export function Trouble(props: { answer: Answer<unknown>; reload: () => void }) {
+export function Trouble(props: { answer: Answer<unknown>; reload: () => void; title?: string }) {
   const error = () => props.answer.error;
   return (
     <Show when={error()}>
       <void-alert color={error()?.unreachable ? 'error' : 'warning'}>
-        <void-alert-title>{trouble(error())}</void-alert-title>
+        <void-alert-title>{props.title ?? trouble(error())}</void-alert-title>
         <void-alert-description>{props.answer.data === undefined ? error()?.message : 'This may be out of date.'}</void-alert-description>
         <void-alert-actions>
           <Button size="sm" onPress={props.reload}>
@@ -234,6 +239,26 @@ function focusIn(dialog: HTMLElement) {
   dialog.querySelector<HTMLElement>('form :is(input, select, textarea), form void-button')?.focus();
 }
 
+/** Why something can't be done yet, with all there is to do about it. */
+export class Blocked extends Error {
+  constructor(
+    readonly title: string,
+    readonly problems: string[],
+  ) {
+    super(problems.join(' '));
+    this.name = 'Blocked';
+  }
+}
+
+/** Sentences below each other. */
+export function Lines(props: { items: readonly string[] }) {
+  return (
+    <void-stack gap="tight">
+      <For each={props.items}>{(line) => <span>{line}</span>}</For>
+    </void-stack>
+  );
+}
+
 /**
  * A dialog that does one thing. It stays open with the reason when that fails,
  * and closes once it is done. Nothing happens when it is cancelled.
@@ -246,12 +271,14 @@ export function ActionDialog(props: {
   disabled?: boolean;
   /** The safe way out has the focus and stands out. */
   safe?: boolean;
+  /** `run` says itself which fields are wrong, and not the browser one at a time. */
+  checked?: boolean;
   run: () => Promise<unknown>;
   onClose: () => void;
   children: JSX.Element;
 }) {
   const [busy, setBusy] = createSignal(false);
-  const [error, setError] = createSignal('');
+  const [error, setError] = createSignal<{ title: string; lines: string[] } | undefined>(undefined);
   let running = false;
   let gone = false;
   onCleanup(() => {
@@ -262,12 +289,12 @@ export function ActionDialog(props: {
     if (running || props.disabled) return;
     running = true;
     setBusy(true);
-    setError('');
+    setError(undefined);
     try {
       await props.run();
       if (!gone) props.onClose();
     } catch (err) {
-      if (!gone) setError(problem(err));
+      if (!gone) setError(err instanceof Blocked ? { title: err.title, lines: err.problems } : { title: "That didn't work", lines: [problem(err)] });
     } finally {
       running = false;
       if (!gone) setBusy(false);
@@ -278,14 +305,14 @@ export function ActionDialog(props: {
       prop:open={true}
       ref={[on('void-close', () => props.onClose()), on('void-open', (_, el) => requestAnimationFrame(() => focusIn(el)))]}
     >
-      <form onSubmit={submit}>
+      <form onSubmit={submit} novalidate={props.checked}>
         <void-dialog-title>{props.title}</void-dialog-title>
         <void-dialog-body>
           <void-stack gap="stack">
             {props.children}
             <Show when={error()}>
-              <Notice color="error" title="That didn't work">
-                {error()}
+              <Notice color="error" title={error()!.title}>
+                <Lines items={error()!.lines} />
               </Notice>
             </Show>
           </void-stack>
