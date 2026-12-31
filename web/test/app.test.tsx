@@ -237,6 +237,50 @@ describe('the installations', () => {
     expect(head('Team wiki')).toEqual(['Failed', 'error']);
   });
 
+  it('say on the card itself why a running app needs attention', async () => {
+    const [route] = fixture('wiki-status').ingress;
+    const [pin] = fixture('wiki-status').pins;
+    const unverified = { ...route, protected_hop_verified: false };
+    // An unverified hop, on the line of its route.
+    await running({}, { ingress: [unverified] });
+    expect(head('Team wiki')).toEqual(['Needs attention', 'warning']);
+    expect(facts(card('Team wiki'))).toEqual({ Routing: 'wiki.example.comPrivateNot verified', Components: '2 of 2 healthy', Database: 'PostgreSQL 17 · 20 GiB' });
+    unmount(el);
+    // It is never among the routes that a card has no room for.
+    await running({}, { ingress: [{ ...route, host: 'a.example.com' }, { ...route, host: 'b.example.com' }, unverified] });
+    expect(facts(card('Team wiki')).Routing).toBe('wiki.example.comPrivateNot verifieda.example.comPrivate+1');
+    unmount(el);
+    // A pin that drifted, on a line that is only there for it.
+    await running({}, { pins: [{ ...pin, name: 'web', state: 'IMAGE_PIN_STATE_DRIFTED' }, { ...pin, name: 'worker' }] });
+    expect(head('Team wiki')).toEqual(['Needs attention', 'error']);
+    expect(facts(card('Team wiki'))).toMatchObject({ Routing: 'wiki.example.comPrivate', 'Image pins': 'webDrifted' });
+    unmount(el);
+    await running({}, { database: { ...fixture('wiki-status').database, state: 'DATABASE_STATE_FAILED' } });
+    expect(head('Team wiki')).toEqual(['Needs attention', 'error']);
+    expect(facts(card('Team wiki')).Database).toBe('PostgreSQL 17 · 20 GiBFailed');
+  });
+
+  it('are counted as Running in the summary strip only when they do not need attention', async () => {
+    await running({});
+    expect(strip()).toMatchObject({ Running: '1', 'Needs attention': '0' });
+    unmount(el);
+    await running({ health: 'COMPONENT_HEALTH_UNHEALTHY' });
+    expect(head('Team wiki')[0]).toBe('Needs attention');
+    expect(strip()).toMatchObject({ Running: '0', 'Needs attention': '1' });
+  });
+
+  it('have the same state at the top of their page as on their card', async () => {
+    await running({ health: 'COMPONENT_HEALTH_UNHEALTHY' });
+    const onCard = head('Team wiki');
+    unmount(el);
+    await open(WIKI);
+    const top = el.querySelector('void-page-head')!;
+    const state = top.querySelector('dd void-state')!;
+    expect([state.textContent!.trim(), state.getAttribute('color')]).toEqual(onCard);
+    expect(onCard).toEqual(['Needs attention', 'error']);
+    expect(facts(top)).not.toHaveProperty('Desired state');
+  });
+
   it.each([
     [1, '1 restart', false],
     [2, '2 restarts', false],

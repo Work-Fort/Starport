@@ -82,6 +82,7 @@ export function healthy(components: readonly ComponentStatus[]): Named {
 }
 
 export interface Counts {
+  /** Those that run well. The others that run need attention. */
   running: number;
   attention: number;
   deploying: number;
@@ -95,8 +96,8 @@ export function count(items: readonly Installation[], of: (i: Installation) => I
   for (const i of items) {
     if (i.uninstalledAt) continue;
     const status = of(i);
-    if ((status ?? i).lifecycleState === InstallationLifecycleState.RUNNING) n.running++;
     if (issues(i, status).length > 0) n.attention++;
+    else if ((status ?? i).lifecycleState === InstallationLifecycleState.RUNNING) n.running++;
     if (status?.currentOperationId) n.deploying++;
     const db = databaseOf(i, status);
     if (!db) continue;
