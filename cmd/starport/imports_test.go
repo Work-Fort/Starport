@@ -203,28 +203,30 @@ type ociDescriptor struct {
 }
 
 func eachImport(t *testing.T, test func(w *importWorld)) {
-	eachService(t, func(s *service) {
-		w := &importWorld{service: s, sources: map[string]string{"cat_1": catalogURL}, public: map[string]string{},
-			blobs: map[string]string{}, writable: map[string]bool{"web": true, "api": true, "repo_web": true, "repo_api": true, "locked": false}}
-		must(t, os.WriteFile(filepath.Join(s.dir, "credentials/push-a"), []byte("push-a-token"), 0o600))
-		w.factory.grants["push-a-token"] = "none"
-		pylon := httptest.NewServer(http.HandlerFunc(w.servePylon))
-		factory := httptest.NewServer(http.HandlerFunc(w.serveFactory))
-		defer pylon.Close()
-		defer factory.Close()
-		w.factory.url = factory.URL
-		o := operator(w.factory, w.nexus)
-		o.Settings.PylonURL = pylon.URL
-		o.Enrollments[0].PushCredential = "push-a"
-		must(t, s.store.ApplyOperator(t.Context(), o))
-		s.catalogs = w
-		w.restart()
-		test(w)
-		s.imports.Wait()
-		if left, err := filepath.Glob(filepath.Join(s.dir, "starport-import-*")); err != nil || len(left) > 0 {
-			w.Errorf("these are left: %v, %v", left, err)
-		}
-	})
+	eachService(t, func(s *service) { importing(s, test) })
+}
+
+func importing(s *service, test func(w *importWorld)) {
+	w := &importWorld{service: s, sources: map[string]string{"cat_1": catalogURL}, public: map[string]string{},
+		blobs: map[string]string{}, writable: map[string]bool{"web": true, "api": true, "repo_web": true, "repo_api": true, "locked": false}}
+	must(s.T, os.WriteFile(filepath.Join(s.dir, "credentials/push-a"), []byte("push-a-token"), 0o600))
+	w.factory.grants["push-a-token"] = "none"
+	pylon := httptest.NewServer(http.HandlerFunc(w.servePylon))
+	factory := httptest.NewServer(http.HandlerFunc(w.serveFactory))
+	defer pylon.Close()
+	defer factory.Close()
+	w.factory.url = factory.URL
+	o := operator(w.factory, w.nexus)
+	o.Settings.PylonURL = pylon.URL
+	o.Enrollments[0].PushCredential = "push-a"
+	must(s.T, s.store.ApplyOperator(s.Context(), o))
+	s.catalogs = w
+	w.restart()
+	test(w)
+	s.imports.Wait()
+	if left, err := filepath.Glob(filepath.Join(s.dir, "starport-import-*")); err != nil || len(left) > 0 {
+		w.Errorf("these are left: %v, %v", left, err)
+	}
 }
 
 func (w *importWorld) edit(change func()) { w.mu.Lock(); defer w.mu.Unlock(); change() }

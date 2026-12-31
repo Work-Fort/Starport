@@ -256,8 +256,9 @@ starport revisions rollout --project prj_1 spi_1 --file release.json
 | `operations list`, `get` | |
 | `database backups` | |
 | `jobs list`, `get` | |
+| `catalog search`, `show`, and `install` | [apps from a catalog](#apps-from-a-catalog) |
 
-All but the first need `--project <id>`. After it come the ID of the installation, except
+All but `projects` and `catalog` need `--project <id>`. After it come the ID of the installation, except
 for `installations list`, and for the other `get` commands the ID of the entry. Lists have
 `--page-size` and `--page-token`; if there is another page, its token is on standard error.
 
@@ -300,6 +301,52 @@ goes.
 | `--idempotency-key` | by default a new UUID. A change with the same key and generation happens only once |
 
 If no clear answer comes, the error has both flags for sending the same change again.
+
+### Apps from a catalog
+
+`install` makes an installation of an app in an Armory catalog, and `catalog` finds one:
+
+```sh
+export STARPORT_PYLON_URL=https://pylon.example
+starport catalog search wiki
+starport catalog show org-wiki
+starport install org-wiki --project prj_1 --image-repo img_1 --platform linux/amd64 \
+  --env ISSUER=https://id.example \
+  --secret-file filename=key,ref_id=sec_wiki,version=v1,uid=1000,for=SIGNING_KEY --wait
+```
+
+The command reads the catalog, and sends Starport the request of the API with the digests of
+the entry and of the image. It never has the image itself: Starport [copies it](#import-images).
+
+| Flag | Environment | |
+|---|---|---|
+| `--pylon-url` | `STARPORT_PYLON_URL` | the Fort's Pylon, which lists the catalogs that the Fort approves. It gets the same credentials as Starport |
+| `--catalog-id` | `STARPORT_CATALOG_ID` | which of them, if several have the app |
+| `--catalog-url` | `STARPORT_CATALOG_URL` | the catalog itself. Without `--pylon-url`, `install` needs `--catalog-id` too. A catalog gets no credentials |
+
+There is no default catalog. `catalog` doesn't call Starport, so it has no `--url`. With
+`--json`, `catalog search` prints `{"apps": [{"catalog_id", "catalog_url", "app"}]}`, and
+`catalog show` one of these; `app` is the entry as in the catalog.
+
+| Flag of `install` | |
+|---|---|
+| `--image-repo` | needed: the ID of the repository in Factory that the image goes to |
+| `--platform` | needed if the app has images for several: that of the Fort's nodes |
+| `--slug`, `--display-name` | by default the name and the label of the app. The slug needs an [enrollment](#set-up) |
+| `--env NAME=value` | a variable. Defaults of the catalog count, except those with a `${WORKFORT_…}` in them, which need a value |
+| `--secret-file` | a secret version as a file, with `filename`, `ref_id` and `version`, and if needed `mode` (octal), `uid` and `gid`. `for=NAME` says that it stands for the secret variable `NAME`: the app gets its path in `NAME_FILE`, so it must be able to read that |
+| `--image-digest` | refuse if the catalog has another image than this one by now |
+| `--cores`, `--memory-mib` | by default 1 and 512 |
+| `--idempotency-key` | as [above](#changes): the same command with the same key gives the same operation |
+| `--wait` | wait until the operation has succeeded and all components are healthy, for at most `--wait-timeout` (10 minutes). If that fails, so does the command |
+
+What is missing is an error that lists all of it, and nothing is sent. So is what Starport
+can't give an app: a volume for its data, or a directory of the host. A secret is never
+taken from `--env`, since everyone who may read the installation can read variables.
+
+Without `--wait` the answer is the operation that was accepted. The app doesn't run yet then.
+With `--wait` the ID of the operation is on standard error at once, and `--json` prints
+`{"operation", "status"}` in the end. The installation has no ingress; a rollout adds it.
 
 ## Structure
 

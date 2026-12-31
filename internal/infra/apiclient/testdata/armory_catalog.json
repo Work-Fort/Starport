@@ -1,0 +1,196 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-30T11:00:00Z",
+  "apps": [
+    {
+      "id": "example-app",
+      "name": "example-app",
+      "label": "Example App",
+      "version": "0.1.0",
+      "tagline": "Sample third-party WorkFort MFE app",
+      "description": "Demonstrates pinned OCI images, data + bind mounts, OIDC placeholders, and generated secrets.",
+      "category": "productivity",
+      "author": {
+        "name": "Example Org",
+        "url": "https://example.org"
+      },
+      "license": "Apache-2.0",
+      "repo_url": "https://github.com/example-org/example-app",
+      "docs_url": "https://example.org/docs",
+      "min_voidable_ui": "0.37.0",
+      "min_scope_version": "0.37.0",
+      "commands": [
+        {
+          "name": "example",
+          "description": "Create an example",
+          "usage": "<title>"
+        },
+        {
+          "name": "example-list",
+          "description": "List your examples"
+        }
+      ],
+      "tags": [],
+      "container": {
+        "image": "ghcr.io/example-org/example-app:0.1.0@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "platforms": [
+          "linux/amd64",
+          "linux/arm64"
+        ],
+        "port": 8080,
+        "health_path": "/ui/health",
+        "volumes": [
+          {
+            "name": "data",
+            "mount_path": "/data",
+            "kind": "data",
+            "read_only": false,
+            "description": "Persistent application state",
+            "required": true
+          },
+          {
+            "name": "library",
+            "mount_path": "/library",
+            "kind": "bind",
+            "read_only": true,
+            "required": true,
+            "description": "Host directory containing read-only source files"
+          },
+          {
+            "name": "extras",
+            "mount_path": "/extras",
+            "kind": "bind",
+            "read_only": true,
+            "required": false,
+            "description": "Optional host directory"
+          }
+        ],
+        "env": [
+          {
+            "name": "OIDC_ISSUER",
+            "required": true,
+            "default": "${WORKFORT_OIDC_ISSUER}",
+            "description": "Fort OIDC issuer URL"
+          },
+          {
+            "name": "MEDIA_SIGNING_KEY",
+            "required": true,
+            "secret": true,
+            "generate": "random32",
+            "description": "HMAC key for short-lived signed media URLs"
+          }
+        ]
+      },
+      "icon_url": "https://apps.workfort.dev/icons/89abcdef0123456789abcdef0123456789abcdef0123456789abcdef01234567.png",
+      "entry_digest": "sha256:ad42a3358a79ca721788ab9a793c95d88222b65ac5d0d258309b8a0f805b02dc",
+      "release_artifacts": {
+        "release_id": "rel_example_1",
+        "artifact_base_url": "https://artifacts.apps.workfort.dev/v1",
+        "source_index_digest": "sha256:b3bfa091682246381fe3f417fb4fff2f29cebd0ba3825c0f7574fba6ba6a4edd",
+        "platforms": [
+          {
+            "platform": "linux/amd64",
+            "platform_manifest_digest": "sha256:dde8d86bb1fb53f750a66d63b9ca42a65877ed5a4d642153354d4167ec8ba3da",
+            "manifest_media_type": "application/vnd.oci.image.manifest.v1+json",
+            "manifest_size_bytes": "1100",
+            "config_digest": "sha256:bfcd6f3a7b2aeb654140c3c46a059d6594ffa154fbbd08cf4636c3ca4143c575",
+            "config_size_bytes": "373",
+            "total_size_bytes": "1521"
+          },
+          {
+            "platform": "linux/arm64",
+            "platform_manifest_digest": "sha256:41f3c0e7855cb7369e0b81f2151e56a43790b532fbe479cb21d087e457e74017",
+            "manifest_media_type": "application/vnd.oci.image.manifest.v1+json",
+            "manifest_size_bytes": "553",
+            "config_digest": "sha256:1460e7e1a2e679e95efcafa069e7b09c3fa60ef69787d23630c5e437386d71d3",
+            "config_size_bytes": "225",
+            "total_size_bytes": "810"
+          }
+        ]
+      }
+    },
+    {
+      "id": "example-app",
+      "name": "example-app",
+      "label": "Example App",
+      "version": "0.1.0",
+      "tagline": "Sample third-party WorkFort MFE app",
+      "description": "Demonstrates pinned OCI images, data + bind mounts, OIDC placeholders, and generated secrets.",
+      "category": "productivity",
+      "author": {
+        "name": "Example Org"
+      },
+      "license": "Apache-2.0",
+      "commands": [],
+      "tags": [],
+      "container": {
+        "image": "ghcr.io/example-org/example-app:0.1.0@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "platforms": [
+          "linux/amd64"
+        ],
+        "port": 8080,
+        "health_path": "/ui/health",
+        "volumes": [],
+        "env": []
+      },
+      "entry_digest": "sha256:6383c33ca2fe75ecfeab484d3d5d2a0b16e79f5b5b47cf8eb617009fab092a25",
+      "release_artifacts": {
+        "release_id": "rel_minimal_1",
+        "artifact_base_url": "https://artifacts.apps.workfort.dev/v1",
+        "source_index_digest": "sha256:cda92ea63108f76c7cd8211b3e6ba4db413a19ad6acb6e0347d54950157ad6dc",
+        "platforms": [
+          {
+            "platform": "linux/amd64",
+            "platform_manifest_digest": "sha256:d3ae393a05c98058bca3a65699b95434c42a335c53264dab190711fff8a3dcff",
+            "manifest_media_type": "application/vnd.oci.image.manifest.v1+json",
+            "manifest_size_bytes": "553",
+            "config_digest": "sha256:41fc38aec55da62858818370f5d57933f0bede27bce0e8586c2ac1601965b74e",
+            "config_size_bytes": "225",
+            "total_size_bytes": "810"
+          }
+        ]
+      }
+    },
+    {
+      "id": "single-app",
+      "name": "single-app",
+      "label": "Single App",
+      "version": "0.1.0",
+      "tagline": "Sample third-party WorkFort MFE app",
+      "description": "Demonstrates pinned OCI images, data + bind mounts, OIDC placeholders, and generated secrets.",
+      "category": "productivity",
+      "author": {
+        "name": "Example Org"
+      },
+      "license": "Apache-2.0",
+      "commands": [],
+      "tags": [],
+      "container": {
+        "image": "ghcr.io/example-org/single-app:0.1.0@sha256:69ab57b6bb896d501f893a9a14cbebcae239664330620e457a8f91074451b827",
+        "platforms": [
+          "linux/amd64"
+        ],
+        "port": 8080,
+        "health_path": "/ui/health",
+        "volumes": [],
+        "env": []
+      },
+      "entry_digest": "sha256:47c1bd2d4f865c5728cf34709eea10a65039dacfd7f4ca3dd236daad27b0f728",
+      "release_artifacts": {
+        "release_id": "rel_single_1",
+        "artifact_base_url": "https://artifacts.apps.workfort.dev/v1",
+        "platforms": [
+          {
+            "platform": "linux/amd64",
+            "platform_manifest_digest": "sha256:3a8925e9653e02eb88b8582119d5c13aec915012de680935641c5802a93c74de",
+            "manifest_media_type": "application/vnd.oci.image.manifest.v1+json",
+            "manifest_size_bytes": "553",
+            "config_digest": "sha256:8b5586283c7eb4cc8c4bb5693c8aeed443b3b4b8093de2b46bdf1727312139c5",
+            "config_size_bytes": "225",
+            "total_size_bytes": "810"
+          }
+        ]
+      }
+    }
+  ]
+}

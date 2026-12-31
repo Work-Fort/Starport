@@ -94,24 +94,36 @@ func (b *body) Close() error {
 	return b.ReadCloser.Close()
 }
 
-// Release implements domain.Catalogs.
-func (c *Client) Release(ctx context.Context, from domain.CatalogSource, entry string) (domain.CatalogRelease, error) {
-	in, err := c.get(ctx, from.URL)
+// Catalog is all that a catalog says.
+type Catalog = armoryv1.Catalog
+
+// Catalog reads the catalog at an address.
+func (c *Client) Catalog(ctx context.Context, address string) (*Catalog, error) {
+	in, err := c.get(ctx, address)
 	if errors.Is(err, domain.ErrNotFound) {
 		// That there is no catalog says nothing about the app.
-		return domain.CatalogRelease{}, fmt.Errorf("the catalog isn't there: %w", domain.ErrUnavailable)
+		return nil, fmt.Errorf("the catalog isn't there: %w", domain.ErrUnavailable)
 	}
 	if err != nil {
-		return domain.CatalogRelease{}, fmt.Errorf("catalog: %w", err)
+		return nil, fmt.Errorf("catalog: %w", err)
 	}
 	defer in.Close() //nolint:errcheck // only read from
 	raw, err := io.ReadAll(io.LimitReader(in, maxCatalog+1))
 	if err != nil || len(raw) > maxCatalog {
-		return domain.CatalogRelease{}, fmt.Errorf("the catalog was cut off: %w", domain.ErrUnavailable)
+		return nil, fmt.Errorf("the catalog was cut off: %w", domain.ErrUnavailable)
 	}
-	var catalog armoryv1.Catalog
-	if err := wire.Unmarshal(raw, &catalog); err != nil || catalog.GetSchemaVersion() != 1 {
-		return domain.CatalogRelease{}, fmt.Errorf("the catalog can't be read: %w", domain.ErrUnavailable)
+	catalog := &Catalog{}
+	if err := wire.Unmarshal(raw, catalog); err != nil || catalog.GetSchemaVersion() != 1 {
+		return nil, fmt.Errorf("the catalog can't be read: %w", domain.ErrUnavailable)
+	}
+	return catalog, nil
+}
+
+// Release implements domain.Catalogs.
+func (c *Client) Release(ctx context.Context, from domain.CatalogSource, entry string) (domain.CatalogRelease, error) {
+	catalog, err := c.Catalog(ctx, from.URL)
+	if err != nil {
+		return domain.CatalogRelease{}, err
 	}
 	for _, app := range catalog.GetApps() {
 		if app.GetId() != entry {
