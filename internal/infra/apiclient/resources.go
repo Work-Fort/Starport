@@ -230,12 +230,16 @@ func Operations(r Ref, p Page) Resource {
 
 // Operation is one operation.
 func Operation(r Ref, id string) Resource {
-	return Resource{path: r.path("operations", id), layOut: as(func(t *Text, o *starportv1.Operation) {
-		t.details(append([]string{"ID", o.GetOperationId(), "Project", o.GetProjectId(), "Installation", o.GetInstallationId(), "Operation", word(o.GetKind()),
-			"State", word(o.GetState()), "Generation", number(o.GetGeneration()), "Target revision", o.GetTargetRevisionId(), "Backup", o.GetBackupId(),
-			"Job run", o.GetJobRunId(), "Started", moment(o.GetCreatedAt()), "Updated", moment(o.GetUpdatedAt()), "Finished", moment(o.GetFinishedAt()),
-			"Created by", actor(o.GetCreatedBy())}, failure(o.GetError())...)...)
-	})}
+	return Resource{path: r.path("operations", id), layOut: as(func(t *Text, o *starportv1.Operation) { *t = *operation(o) })}
+}
+
+func operation(o *starportv1.Operation) *Text {
+	t := &Text{}
+	t.details(append([]string{"ID", o.GetOperationId(), "Project", o.GetProjectId(), "Installation", o.GetInstallationId(), "Operation", word(o.GetKind()),
+		"State", word(o.GetState()), "Generation", number(o.GetGeneration()), "Target revision", o.GetTargetRevisionId(), "Backup", o.GetBackupId(),
+		"Job run", o.GetJobRunId(), "Started", moment(o.GetCreatedAt()), "Updated", moment(o.GetUpdatedAt()), "Finished", moment(o.GetFinishedAt()),
+		"Created by", actor(o.GetCreatedBy())}, failure(o.GetError())...)...)
+	return t
 }
 
 // Backups are those of the installation's database, the newest first.

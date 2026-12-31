@@ -71,22 +71,27 @@ func reads(use, short string, args int, what func(cmd *cobra.Command, args []str
 		if err != nil {
 			return err
 		}
-		if raw, _ := cmd.Flags().GetBool("json"); raw {
-			_, err := fmt.Fprintf(cmd.OutOrStdout(), "%s\n", answer.JSON)
-			return err
-		}
-		text, err := answer.Text()
-		if err != nil {
-			return err
-		}
-		if err := text.Write(cmd.OutOrStdout()); err != nil {
-			return err
-		}
-		for _, note := range text.Notes {
-			cmd.PrintErrln(note)
-		}
-		return nil
+		return show(cmd, answer)
 	}}
+}
+
+// show prints an answer, and what else there is to say about it on standard error.
+func show(cmd *cobra.Command, answer *apiclient.Answer) error {
+	if raw, _ := cmd.Flags().GetBool("json"); raw {
+		_, err := fmt.Fprintf(cmd.OutOrStdout(), "%s\n", answer.JSON)
+		return err
+	}
+	text, err := answer.Text()
+	if err != nil {
+		return err
+	}
+	if err := text.Write(cmd.OutOrStdout()); err != nil {
+		return err
+	}
+	for _, note := range text.Notes {
+		cmd.PrintErrln(note)
+	}
+	return nil
 }
 
 // inProject adds --project.
@@ -115,12 +120,13 @@ func pageOf(cmd *cobra.Command) apiclient.Page {
 	return p
 }
 
-// readCommands show what the web UI shows.
-func readCommands() []*cobra.Command {
-	project := func(cmd *cobra.Command) string {
-		id, _ := cmd.Flags().GetString("project")
-		return id
-	}
+func project(cmd *cobra.Command) string {
+	id, _ := cmd.Flags().GetString("project")
+	return id
+}
+
+// apiCommands show and change what the web UI does.
+func apiCommands() []*cobra.Command {
 	one := func(use, short string, what func(apiclient.Ref) apiclient.Resource) *cobra.Command {
 		return inProject(reads(use+" <installation-id>", short, 1, func(cmd *cobra.Command, args []string) apiclient.Resource {
 			return what(apiclient.Ref{Project: project(cmd), Installation: args[0]})
@@ -144,20 +150,20 @@ func readCommands() []*cobra.Command {
 	return []*cobra.Command{
 		group("projects", "Show projects",
 			reads("list", "List the projects that you may read, and your permissions", 0, func(*cobra.Command, []string) apiclient.Resource { return apiclient.Projects() })),
-		group("installations", "Show installations",
+		group("installations", "Show and change installations", append(installationChanges(),
 			installations,
 			one("get", "Show an installation", apiclient.Installation),
-			one("status", "Show the components, database, ingress and image pins of an installation", apiclient.Status)),
-		group("revisions", "Show the revisions of an installation",
+			one("status", "Show the components, database, ingress and image pins of an installation", apiclient.Status))...),
+		group("revisions", "Show the revisions of an installation, and deploy others", append(revisionChanges(),
 			list("list", "List revisions, the newest first", apiclient.Revisions),
-			part("revision-id", "Show a revision", apiclient.Revision)),
+			part("revision-id", "Show a revision", apiclient.Revision))...),
 		group("operations", "Show the operations of an installation",
 			list("list", "List operations, the newest first", apiclient.Operations),
 			part("operation-id", "Show an operation", apiclient.Operation)),
-		group("database", "Show the database of an installation",
-			list("backups", "List backups, the newest first", apiclient.Backups)),
-		group("jobs", "Show the job runs of an installation",
+		group("database", "Back up, restore and show the database of an installation", append(databaseChanges(),
+			list("backups", "List backups, the newest first", apiclient.Backups))...),
+		group("jobs", "Run jobs of an installation, and show their runs", append(jobChanges(),
 			list("list", "List job runs, the newest first", apiclient.Jobs),
-			part("job-run-id", "Show a job run", apiclient.Job)),
+			part("job-run-id", "Show a job run", apiclient.Job))...),
 	}
 }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Package apiclient reads the API of a Starport for the command line, and lays out
+// Package apiclient calls the API of a Starport for the command line, and lays out
 // its answers as text.
 package apiclient
 
@@ -40,7 +40,7 @@ type Config struct {
 	TokenFile string
 }
 
-// Client reads from one Starport.
+// Client calls one Starport.
 type Client struct {
 	base  *url.URL
 	token string
@@ -109,7 +109,16 @@ type Error struct {
 	// Code is that of the API without its prefix, such as NOT_FOUND. It is empty if
 	// the answer isn't from Starport's API.
 	Code, Message, Field string
+	// Generation is the present one, if the request was based on another.
+	Generation int64
+	// Operation is the one that is in the way, if there is one.
+	Operation string
 }
+
+// idError is about an ID that can't be part of a path.
+type idError struct{ id string }
+
+func (e *idError) Error() string { return fmt.Sprintf("%q is not an ID", e.id) }
 
 func (e *Error) Error() string {
 	var b strings.Builder
@@ -129,6 +138,16 @@ func (e *Error) Error() string {
 
 // hint says what to do about it.
 func (e *Error) hint() string {
+	switch e.Code {
+	case "STALE_GENERATION":
+		return fmt.Sprintf("It is at generation %d now. If the change is still right, send it with --expected-generation %[1]d, or without the flag.", e.Generation)
+	case "OPERATION_IN_PROGRESS":
+		if e.Operation != "" {
+			return "Wait for operation " + clean(e.Operation) + "."
+		}
+	case "IDEMPOTENCY_CONFLICT":
+		return "To repeat a change, give the same --expected-generation as well. For another change, leave --idempotency-key out."
+	}
 	switch e.Status {
 	case http.StatusUnauthorized:
 		return "Check --token-file, or --client-cert and --client-key."
@@ -145,20 +164,32 @@ func (e *Error) hint() string {
 
 // Read asks for a resource.
 func (c *Client) Read(ctx context.Context, r Resource) (*Answer, error) {
+	body, err := c.call(ctx, http.MethodGet, r.path, r.query, nil, http.StatusOK)
+	if err != nil {
+		return nil, err
+	}
+	return &Answer{JSON: body, layOut: r.layOut}, nil
+}
+
+// call returns the JSON of an answer with the status want. A body is JSON too.
+func (c *Client) call(ctx context.Context, method string, path []string, query url.Values, send []byte, want int) ([]byte, error) {
 	escaped := []string{"api", "v1", "projects"}
-	for _, p := range r.path {
+	for _, p := range path {
 		if p == "" || p == "." || p == ".." { // these would name something else
-			return nil, fmt.Errorf("%q is not an ID", p)
+			return nil, &idError{p}
 		}
 		escaped = append(escaped, url.PathEscape(p))
 	}
 	u := c.base.JoinPath(escaped...)
-	u.RawQuery = r.query.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	u.RawQuery = query.Encode()
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), bytes.NewReader(send))
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/json")
+	if send != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	if c.token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.token)
 	}
@@ -178,14 +209,14 @@ func (c *Client) Read(ctx context.Context, r Resource) (*Answer, error) {
 	if len(body) > maxAnswer {
 		return nil, errors.New("the answer is too large; ask for fewer with --page-size")
 	}
-	if res.StatusCode != http.StatusOK {
+	if res.StatusCode != want {
 		return nil, refusal(res.StatusCode, body)
 	}
 	body = bytes.TrimSpace(body)
 	if !json.Valid(body) {
 		return nil, errors.New("the answer isn't JSON; check that --url is the address of a Starport")
 	}
-	return &Answer{JSON: body, layOut: r.layOut}, nil
+	return body, nil
 }
 
 func refusal(status int, body []byte) error {
@@ -194,6 +225,7 @@ func refusal(status int, body []byte) error {
 	// Anything else comes from a proxy before Starport, or isn't one.
 	if wire.Unmarshal(body, &e) == nil && e.GetCode() != starportv1.StarportErrorCode_STARPORT_ERROR_CODE_UNSPECIFIED {
 		out.Code, out.Field = suffix(e.GetCode()), e.GetField()
+		out.Generation, out.Operation = e.GetCurrentGeneration(), e.GetOperationId()
 		if e.GetMessage() != "" {
 			out.Message = e.GetMessage()
 		}

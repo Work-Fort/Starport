@@ -237,13 +237,14 @@ long as it should run that revision. A new version is a new rollout.
 
 ## Command line
 
-These commands show what the [web UI](#web-ui) shows, from a Starport that runs:
+These commands show and change what the [web UI](#web-ui) does, in a Starport that runs:
 
 ```sh
 export STARPORT_URL=https://starport.example STARPORT_TOKEN_FILE=token
 starport projects list
 starport installations list --project prj_1
 starport installations status --project prj_1 spi_1
+starport revisions rollout --project prj_1 spi_1 --file release.json
 ```
 
 | Command | |
@@ -268,6 +269,36 @@ for `installations list`, and for the other `get` commands the ID of the entry. 
 | `--json` | | print the answer of the API as it is, for scripts |
 
 If something goes wrong the exit code is `1`, and standard error has the reason.
+
+### Changes
+
+Each needs a permission, and `run_job` needs `read` besides.
+
+| Command | Permission | |
+|---|---|---|
+| `installations create --file <file>` | `write` | without the ID of an installation. `--slug` and `--name` replace those of the file |
+| `installations start`, `stop` | `write` | |
+| `installations uninstall --confirm <slug>` | `admin` | for good; the database is kept. Nothing is sent if the slug is another one |
+| `revisions rollout --file <file>` | `write` | |
+| `revisions rollback --revision <id>` | `write` | |
+| `database backup` | `write` | |
+| `database restore --backup <id> --target-name <name>` | `admin` | `--target-storage-gib` can only be the size of the present drive so far, which is the default |
+| `database rotate-credentials --credential-version <version>` | `admin` | |
+| `jobs run --file <file>` | `run_job` | `--purpose` replaces that of the file: `ad_hoc_bootstrap` or `ad_hoc_maintenance` |
+
+The file is JSON, or `-` for standard input. It has the release or the job itself, or the
+request of the API with it: `{"slug": …, "display_name": …, "release": …}`,
+`{"release": …}` or `{"purpose": …, "job": …}`.
+
+The answer is the operation that was accepted, not its end. `operations get` shows how it
+goes.
+
+| Flag | |
+|---|---|
+| `--expected-generation` | refuse the change if the installation is at another generation. Without it the command reads the present one |
+| `--idempotency-key` | by default a new UUID. A change with the same key and generation happens only once |
+
+If no clear answer comes, the error has both flags for sending the same change again.
 
 ## Structure
 
