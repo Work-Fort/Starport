@@ -420,6 +420,25 @@ func TestStarportEnforcesPylonApprovedCatalogSources(t *testing.T) {
 			w.Errorf("it did %v", calls)
 		}
 	})
+	// The objects of an approved catalog may be on another host, which only the catalog names.
+	t.Run("sibling host", func(t *testing.T) {
+		bothWays(t, func(w *importWorld, submit func(int, obj) obj) {
+			if strings.HasPrefix(objectsURL, "https://apps.example/") {
+				t.Fatal("the objects are on the host of the catalog")
+			}
+			i := newImage("linux/amd64", "layer")
+			w.deliver("linux/amd64", i)
+			op := submit(202, obj{"release": releaseOf(i), "artifact_imports": []obj{intent("web", i)}})
+			must(t, w.settle())
+			w.expectState(op, "SUCCEEDED", "", "")
+			calls := w.made()
+			for _, want := range []string{"GET " + catalogURL, "GET " + objectURL(objectsURL, "manifests", i.digest()), "upload manifest web " + i.digest()} {
+				if !slices.Contains(calls, want) {
+					w.Errorf("it did %v, not %s", calls, want)
+				}
+			}
+		})
+	})
 }
 
 func TestImportNeedsAWritableRepository(t *testing.T) {
