@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { createEffect, createSignal, onCleanup } from 'solid-js';
+import { createEffect, createMemo, createSignal, onCleanup } from 'solid-js';
 import { APIError } from './client';
 
 export interface Answer<T> {
@@ -63,7 +63,8 @@ export function createQuery<T>(key: () => string, ask: (key: string, signal: Abo
   };
   document.addEventListener('visibilitychange', shown);
 
-  createEffect(key, (next) => {
+  // As a memo, so that what the key is made of may change without a new question.
+  createEffect(createMemo(key), (next) => {
     if (next !== current) {
       current = next;
       show({ data: undefined, at: 0, error: undefined });

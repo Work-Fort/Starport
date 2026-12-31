@@ -1,25 +1,29 @@
 // SPDX-License-Identifier: Apache-2.0
 import {
+  IngressBindingState,
   InstallationDesiredState,
   OperationState,
   type ComponentStatus,
   type IngressBinding,
   type Installation,
   type InstallationStatus,
+  type ManagedDatabase,
   type Operation,
   type PinStatus,
 } from '@workfort/proto';
-import { createEffect, createMemo, createSignal, Match, Show, Switch, untrack, useContext } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import { createEffect, createMemo, createSignal, For, Match, Show, Switch, untrack, useContext } from 'solid-js';
 import { APIError, createKeys, type Change, type Client, type Ref } from './client';
 import { DatabaseTab } from './database';
 import { on } from './events';
-import { binding, desired, health, kind, lifecycle, moment, operation, pin, pinPurpose, pinSubject, UNKNOWN, upstreamTLS, visibility } from './format';
+import { binding, database, desired, health, kind, lifecycle, moment, operation, pin, pinPurpose, pinSubject, UNKNOWN, upstreamTLS, visibility } from './format';
 import { Jobs, Operations, Revisions } from './history';
 import { Link, NavContext } from './nav';
 import { may, type Permission, type ProjectAccess } from './permissions';
 import { createQuery } from './query';
 import type { Tab } from './route';
-import { ActionDialog, Button, Loading, MenuItem, More, Short, State, Table, Text, Trouble } from './ui';
+import { databaseOf, healthy, issues, major, type Issue } from './summary';
+import { ActionDialog, Button, Loading, MenuItem, More, Short, State, Table, Text, Trouble, type Color } from './ui';
 
 /** How often to look while an operation is under way, and otherwise. */
 export const BUSY = 3_000;
@@ -105,6 +109,30 @@ export function InstallationView(props: { client: Client; at: Ref; tab: Tab }) {
           </void-breadcrumbs-list>
         </void-breadcrumbs>
         <h1>{answer().data ? name() : at.id}</h1>
+        <Show when={answer().data}>
+          <void-description-list layout="grid" columns="4">
+            <dl>
+              <div>
+                <dt>State</dt>
+                <dd>
+                  <State is={lifecycle(status().lifecycleState)} />
+                </dd>
+              </div>
+              <Show when={desired(status().desiredState).label !== lifecycle(status().lifecycleState).label}>
+                <div>
+                  <dt>Desired state</dt>
+                  <dd>{desired(status().desiredState).label}</dd>
+                </div>
+              </Show>
+              <div>
+                <dt>Active revision</dt>
+                <dd>
+                  <Short value={i().activeRevisionId} />
+                </dd>
+              </div>
+            </dl>
+          </void-description-list>
+        </Show>
         <void-actions>
           <Show when={answer().data && !leaving()}>
             <Show when={allowed('starport:write')}>
@@ -135,34 +163,6 @@ export function InstallationView(props: { client: Client; at: Ref; tab: Tab }) {
       </Show>
       <Show when={answer().data}>
         <Progress seen={seen()} />
-        <void-description-list layout="grid" columns="4">
-          <dl>
-            <div>
-              <dt>State</dt>
-              <dd>
-                <State is={lifecycle(status().lifecycleState)} />
-              </dd>
-            </div>
-            <div>
-              <dt>Desired state</dt>
-              <dd>
-                <State is={desired(status().desiredState)} />
-              </dd>
-            </div>
-            <div>
-              <dt>Generation (observed / desired)</dt>
-              <dd>
-                {String(status().observedGeneration)} / {String(status().generation)}
-              </dd>
-            </div>
-            <div>
-              <dt>Active revision</dt>
-              <dd>
-                <Short value={i().activeRevisionId} />
-              </dd>
-            </div>
-          </dl>
-        </void-description-list>
         <void-tabs
           variant="underline"
           prop:value={props.tab}
@@ -177,7 +177,7 @@ export function InstallationView(props: { client: Client; at: Ref; tab: Tab }) {
           </void-tabs-list>
           <void-tabs-content value="overview">
             <Show when={props.tab === 'overview'}>
-              <Overview status={status()} />
+              <Overview installation={i()} status={status()} manage={() => nav.go({ view: 'installation', ...at, tab: 'database' })} />
             </Show>
           </void-tabs-content>
           <void-tabs-content value="revisions">
@@ -316,135 +316,301 @@ function Progress(props: { seen: Seen }) {
   );
 }
 
-function Overview(props: { status: InstallationStatus }) {
+/** What is wrong, part by part. The head of the page already has the state. */
+function Attention(props: { found: readonly Issue[] }) {
   return (
-    <void-stack gap="group">
-      <void-section>
-        <void-section-head>
-          <h2>Components</h2>
-        </void-section-head>
-        <Table
-          label="Components"
-          items={props.status.components}
-          empty="No components"
-          head={
+    <Part title={<void-state color={worst(props.found)}>Needs attention</void-state>}>
+      <void-description-list layout="grid" columns="4">
+        <dl>
+          <For each={props.found}>
+            {(f) => (
+              <div>
+                <dt>{f.topic}</dt>
+                <dd>
+                  <void-stack gap="tight">
+                    <strong>{f.part}</strong>
+                    <For each={f.is}>{(is) => <State is={is} />}</For>
+                  </void-stack>
+                </dd>
+              </div>
+            )}
+          </For>
+        </dl>
+      </void-description-list>
+    </Part>
+  );
+}
+
+const worst = (found: readonly Issue[]): Color => (found.some((f) => f.is.some((is) => is.color === 'error')) ? 'error' : 'warning');
+
+/** How the app is. What only matters when something is looked into is closed at first. */
+function Overview(props: { installation: Installation; status: InstallationStatus; manage: () => void }) {
+  const db = () => databaseOf(props.installation, props.status);
+  const found = () => issues(props.installation, props.status).filter((f) => f.topic !== 'State');
+  const app = (
+    <void-stack gap="stack">
+      <Show when={found().length > 0}>
+        <Attention found={found()} />
+      </Show>
+      <Routing ingress={props.status.ingress} />
+      <Components components={props.status.components} />
+    </void-stack>
+  );
+  return (
+    <void-stack gap="stack">
+      <Show when={db()} fallback={app}>
+        {/* As far apart as the cards below each other. */}
+        <void-split ratio="2:1" style="--void-gap-group: var(--void-gap-stack)">
+          {app}
+          <DatabaseCard db={db()!} manage={props.manage} />
+        </void-split>
+      </Show>
+      <void-collapsible>
+        <void-collapsible-trigger>Technical details</void-collapsible-trigger>
+        <void-collapsible-content>
+          <void-stack gap="stack">
+            <void-description-list>
+              <dl>
+                <div>
+                  <dt>Generation (observed / desired)</dt>
+                  <dd>
+                    {String(props.status.observedGeneration)} / {String(props.status.generation)}
+                  </dd>
+                </div>
+              </dl>
+            </void-description-list>
+            <void-section>
+              <void-section-head>
+                <h2>Image pins</h2>
+              </void-section-head>
+              <Table
+                label="Image pins"
+                items={props.status.pins}
+                empty="No image pins"
+                head={
+                  <>
+                    <th data-stack="title">Name</th>
+                    <th>Type</th>
+                    <th>Purpose</th>
+                    <th>State</th>
+                    <th>Image</th>
+                    <th>Pin</th>
+                    <th>Kept until</th>
+                  </>
+                }
+              >
+                {(p: PinStatus) => (
+                  <tr>
+                    <td>{p.name}</td>
+                    <td>{pinSubject(p.subject)}</td>
+                    <td>{pinPurpose(p.purpose)}</td>
+                    <td>
+                      <State is={pin(p.state)} />
+                    </td>
+                    <td>
+                      <void-row-text>
+                        <span>{p.image?.factoryRepositoryId || UNKNOWN}</span>
+                        <span data-void-type="caption">
+                          <Short value={p.image?.digest ?? ''} />
+                        </span>
+                      </void-row-text>
+                    </td>
+                    <td>{p.pinName || UNKNOWN}</td>
+                    <td>{moment(p.keepUntil)}</td>
+                  </tr>
+                )}
+              </Table>
+            </void-section>
+          </void-stack>
+        </void-collapsible-content>
+      </void-collapsible>
+    </void-stack>
+  );
+}
+
+function Routing(props: { ingress: readonly IngressBinding[] }) {
+  return (
+    <Part title="Routing">
+      <Show
+        when={props.ingress.length > 0}
+        fallback={
+          <void-empty size="sm">
+            <h3>No routes configured</h3>
+          </void-empty>
+        }
+      >
+        <Each items={props.ingress}>
+          {(b) => (
             <>
-              <th data-stack="title">Name</th>
-              <th>Health</th>
-              <th>Revision</th>
-              <th data-align="end">Restarts</th>
-              <th>Secrets</th>
-            </>
-          }
-        >
-          {(c: ComponentStatus) => (
-            <tr>
-              <td>{c.name}</td>
-              <td>
-                <State is={health(c.health)} />
-              </td>
-              <td>
-                <Short value={c.revisionId} />
-              </td>
-              <td data-align="end">{c.restarts}</td>
-              <td>
-                <State is={c.secretsMissing ? { label: 'Missing', color: 'error' } : { label: 'OK', color: 'default' }} />
-              </td>
-            </tr>
-          )}
-        </Table>
-      </void-section>
-      <void-section>
-        <void-section-head>
-          <h2>Ingress</h2>
-        </void-section-head>
-        <Table
-          label="Ingress"
-          items={props.status.ingress}
-          empty="No ingress"
-          head={
-            <>
-              <th data-stack="title">Slot</th>
-              <th>Host</th>
-              <th>Component</th>
-              <th>Visibility</th>
-              <th>State</th>
-              <th>Upstream TLS</th>
-              <th>Checked</th>
-            </>
-          }
-        >
-          {(b: IngressBinding) => (
-            <tr>
-              <td>{b.ingressSlot}</td>
-              <td>{b.host || UNKNOWN}</td>
-              <td>
-                {b.frontComponent}:{b.frontPort}
-              </td>
-              <td>{visibility(b.visibility)}</td>
-              <td>
+              <void-cluster justify="between">
+                <Show when={b.host && b.state === IngressBindingState.BOUND} fallback={<strong>{b.host || b.ingressSlot}</strong>}>
+                  {/* Starport doesn't know the scheme: it is that of this page. */}
+                  <a href={`//${b.host}`} target="_blank" rel="noreferrer">
+                    <strong>{b.host}</strong>
+                  </a>
+                </Show>
                 <State is={binding(b.state)} />
-              </td>
-              <td>
-                <void-row-text>
-                  <span>
-                    <State is={upstreamTLS(b)} />
-                  </span>
-                  <Show when={b.upstreamTlsServerName}>
-                    <span data-void-type="caption">
-                      {b.upstreamTlsServerName}
-                      {b.upstreamTlsInternalCaConfigured ? ' (internal CA)' : ''}
-                    </span>
-                  </Show>
-                </void-row-text>
-              </td>
-              <td>{moment(b.verifiedAt)}</td>
-            </tr>
-          )}
-        </Table>
-      </void-section>
-      <void-section>
-        <void-section-head>
-          <h2>Image pins</h2>
-        </void-section-head>
-        <Table
-          label="Image pins"
-          items={props.status.pins}
-          empty="No image pins"
-          head={
-            <>
-              <th data-stack="title">Name</th>
-              <th>Type</th>
-              <th>Purpose</th>
-              <th>State</th>
-              <th>Image</th>
-              <th>Pin</th>
-              <th>Kept until</th>
+              </void-cluster>
+              <void-description-list layout="grid" columns="4">
+                <dl>
+                  <div>
+                    <dt>Visibility</dt>
+                    <dd>{visibility(b.visibility)}</dd>
+                  </div>
+                  <div>
+                    <dt>Target</dt>
+                    <dd>
+                      {b.frontComponent}:{b.frontPort}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Upstream TLS</dt>
+                    <dd>
+                      <void-row-text>
+                        <span>
+                          <State is={upstreamTLS(b)} />
+                        </span>
+                        <Show when={b.upstreamTlsServerName}>
+                          <span data-void-type="caption">
+                            {b.upstreamTlsServerName}
+                            {b.upstreamTlsInternalCaConfigured ? ' (internal CA)' : ''}
+                          </span>
+                        </Show>
+                      </void-row-text>
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Checked</dt>
+                    <dd>{moment(b.verifiedAt)}</dd>
+                  </div>
+                </dl>
+              </void-description-list>
             </>
-          }
-        >
-          {(p: PinStatus) => (
-            <tr>
-              <td>{p.name}</td>
-              <td>{pinSubject(p.subject)}</td>
-              <td>{pinPurpose(p.purpose)}</td>
-              <td>
-                <State is={pin(p.state)} />
-              </td>
-              <td>
-                <void-row-text>
-                  <span>{p.image?.factoryRepositoryId || UNKNOWN}</span>
-                  <span data-void-type="caption">
-                    <Short value={p.image?.digest ?? ''} />
-                  </span>
-                </void-row-text>
-              </td>
-              <td>{p.pinName || UNKNOWN}</td>
-              <td>{moment(p.keepUntil)}</td>
-            </tr>
           )}
-        </Table>
-      </void-section>
+        </Each>
+      </Show>
+    </Part>
+  );
+}
+
+function Components(props: { components: readonly ComponentStatus[] }) {
+  return (
+    <Part title="Components" end={props.components.length > 0 ? <State is={healthy(props.components)} /> : undefined}>
+      <Show
+        when={props.components.length > 0}
+        fallback={
+          <void-empty size="sm">
+            <h3>No components</h3>
+          </void-empty>
+        }
+      >
+        <Each items={props.components}>
+          {(c) => (
+            <>
+              <strong>{c.name}</strong>
+              <void-description-list layout="grid" columns="4">
+                <dl>
+                  <div>
+                    <dt>Health</dt>
+                    <dd>
+                      <State is={health(c.health)} />
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Restarts</dt>
+                    <dd>
+                      <Show when={c.restarts > 0} fallback="0">
+                        <State is={{ label: String(c.restarts), color: 'warning' }} />
+                      </Show>
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Secrets</dt>
+                    <dd>
+                      <Show when={c.secretsMissing} fallback="OK">
+                        <State is={{ label: 'Missing', color: 'error' }} />
+                      </Show>
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Revision</dt>
+                    <dd>
+                      <Short value={c.revisionId} />
+                    </dd>
+                  </div>
+                </dl>
+              </void-description-list>
+            </>
+          )}
+        </Each>
+      </Show>
+    </Part>
+  );
+}
+
+function DatabaseCard(props: { db: ManagedDatabase; manage: () => void }) {
+  return (
+    <Part
+      title="Database"
+      end={<State is={database(props.db.state)} />}
+      foot={
+        <Button size="sm" onPress={props.manage}>
+          Manage database
+        </Button>
+      }
+    >
+      <void-description-list style="--void-description-list-rule-edge: none">
+        <dl>
+          <div>
+            <dt>Version</dt>
+            <dd>PostgreSQL {major(props.db)}</dd>
+          </div>
+          <div>
+            <dt>Storage</dt>
+            <dd>{props.db.storageGib} GiB</dd>
+          </div>
+          <div>
+            <dt>Last backup</dt>
+            <dd>{moment(props.db.lastBackupAt)}</dd>
+          </div>
+        </dl>
+      </void-description-list>
+    </Part>
+  );
+}
+
+/** A card of the overview. */
+function Part(props: { title: JSX.Element; end?: JSX.Element; foot?: JSX.Element; children: JSX.Element }) {
+  return (
+    <void-card>
+      <void-card-header>
+        <void-card-title role="heading" aria-level="2">
+          {props.title}
+        </void-card-title>
+        {props.end}
+      </void-card-header>
+      <void-card-body>{props.children}</void-card-body>
+      <Show when={props.foot}>
+        <void-card-footer>{props.foot}</void-card-footer>
+      </Show>
+    </void-card>
+  );
+}
+
+/** Things below each other in a card, with a line between them. */
+function Each<T>(props: { items: readonly T[]; children: (item: T) => JSX.Element }) {
+  return (
+    <void-stack gap="inside">
+      <For each={props.items}>
+        {(item, index) => (
+          <>
+            <Show when={index() > 0}>
+              <void-divider />
+            </Show>
+            <void-stack gap="tight">{props.children(item)}</void-stack>
+          </>
+        )}
+      </For>
     </void-stack>
   );
 }
