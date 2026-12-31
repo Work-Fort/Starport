@@ -23,7 +23,7 @@ import { may, type Permission, type ProjectAccess } from './permissions';
 import { createQuery } from './query';
 import type { Tab } from './route';
 import { databaseOf, healthy, issues, major, type Issue } from './summary';
-import { ActionDialog, Button, Loading, MenuItem, More, Short, State, Table, Text, Trouble, type Color } from './ui';
+import { ActionDialog, Button, isJSON, JSONText, Loading, MenuItem, More, Short, State, Table, Text, Trouble, type Color } from './ui';
 
 /** How often to look while an operation is under way, and otherwise. */
 export const BUSY = 3_000;
@@ -248,7 +248,10 @@ export function ChangeDialog(props: {
   color?: 'default' | 'error';
   text?: string;
   /** Something to type first. `run` gets it. */
-  field?: { label: string; helper?: string; valid: (value: string) => boolean };
+  field?: { label: string; helper?: string; valid: (value: string) => boolean } | { label: string; helper?: string; json: true };
+  /** More to choose, shown before the field, and what is chosen there. */
+  children?: JSX.Element;
+  chosen?: string;
   run: (change: Change, value: string) => Promise<unknown>;
   onClose: () => void;
 }) {
@@ -256,15 +259,16 @@ export function ChangeDialog(props: {
   const expectedGeneration = untrack(() => props.of.seen.status.generation);
   const keyFor = createKeys();
   const typed = () => value().trim();
+  const ready = () => !props.field || ('json' in props.field ? isJSON(typed()) : props.field.valid(typed()));
   return (
     <ActionDialog
       title={props.title}
       action={props.action}
       color={props.color}
-      disabled={props.field !== undefined && !props.field.valid(typed())}
+      disabled={!ready()}
       run={async () => {
         try {
-          await props.run({ idempotencyKey: keyFor(typed()), expectedGeneration }, typed());
+          await props.run({ idempotencyKey: keyFor(JSON.stringify([props.chosen, typed()])), expectedGeneration }, typed());
         } catch (err) {
           // What is shown may be old. The dialog stays, and says why.
           if (err instanceof APIError && err.status === 409) props.of.changed();
@@ -277,8 +281,14 @@ export function ChangeDialog(props: {
       <Show when={props.text}>
         <p>{props.text}</p>
       </Show>
+      {props.children}
       <Show when={props.field}>
-        <Text label={props.field!.label} helper={props.field!.helper} value={value()} onInput={setValue} required />
+        <Show
+          when={'json' in props.field!}
+          fallback={<Text label={props.field!.label} helper={props.field!.helper} value={value()} onInput={setValue} required />}
+        >
+          <JSONText label={props.field!.label} helper={props.field!.helper} value={value()} onInput={setValue} />
+        </Show>
       </Show>
     </ActionDialog>
   );

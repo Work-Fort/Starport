@@ -20,6 +20,11 @@ export function includes(have: Permission, want: Permission): boolean {
   return rank >= 0 && RANKS.indexOf(have) > rank;
 }
 
+/** Whether the caller may create installations in a project: a grant on one of them isn't enough. */
+export function mayCreate(access: ProjectAccess): boolean {
+  return access.permissions.some((p) => includes(p, 'starport:write'));
+}
+
 export function may(access: ProjectAccess | undefined, installation: string, want: Permission): boolean {
   if (!access) return false;
   const own = Object.hasOwn(access.installation_grants, installation) ? access.installation_grants[installation]! : [];
