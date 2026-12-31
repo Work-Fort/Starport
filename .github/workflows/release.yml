@@ -68,7 +68,7 @@ jobs:
           TAG: ${{ steps.tag_version.outputs.new_tag }}
 
   build:
-    name: Build (linux-amd64)
+    name: Build (linux-amd64, linux-arm64)
     runs-on: ubuntu-latest
     needs: tag
     if: needs.tag.outputs.should_release == 'true'
@@ -79,25 +79,29 @@ jobs:
 
       - uses: jdx/mise-action@v3
 
-      - name: Build release binary
+      - name: Build static release binaries
         env:
           TAG: ${{ needs.tag.outputs.new_tag }}
         run: |
-          VERSION="$TAG" GOARCH=amd64 mise run build:release
+          for arch in amd64 arm64; do
+            VERSION="$TAG" GOOS=linux GOARCH="$arch" OUT="build/release/starport-linux-$arch" mise run build:release
+          done
+          file build/release/starport-linux-amd64 | grep "x86-64" | grep "statically linked"
+          file build/release/starport-linux-arm64 | grep "ARM aarch64" | grep "statically linked"
 
-      - name: Compress and generate checksum
+      - name: Compress and generate checksums
         run: |
           cd build/release
-          mv starport starport-linux-amd64
-          xz -z -9 starport-linux-amd64
-          sha256sum starport-linux-amd64.xz > SHA256SUMS
+          xz -z -9 starport-linux-amd64 starport-linux-arm64
+          sha256sum starport-linux-amd64.xz starport-linux-arm64.xz > SHA256SUMS
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: starport-linux-amd64-${{ needs.tag.outputs.new_tag }}
+          name: starport-linux-${{ needs.tag.outputs.new_tag }}
           path: |
             build/release/starport-linux-amd64.xz
+            build/release/starport-linux-arm64.xz
             build/release/SHA256SUMS
           retention-days: 7
 
@@ -187,7 +191,7 @@ jobs:
       - name: Download artifacts
         uses: actions/download-artifact@v4
         with:
-          name: starport-linux-amd64-${{ needs.tag.outputs.new_tag }}
+          name: starport-linux-${{ needs.tag.outputs.new_tag }}
           path: release-artifacts
 
       - name: Create release notes
@@ -213,6 +217,14 @@ jobs:
           sudo mv starport-linux-amd64 /usr/local/bin/starport
           \`\`\`
 
+          ### Linux (ARM64)
+          \`\`\`bash
+          wget https://github.com/${REPO}/releases/download/${TAG}/starport-linux-arm64.xz
+          xz -d starport-linux-arm64.xz
+          chmod +x starport-linux-arm64
+          sudo mv starport-linux-arm64 /usr/local/bin/starport
+          \`\`\`
+
           ## Verification
 
           \`\`\`bash
@@ -231,6 +243,7 @@ jobs:
           prerelease: false
           files: |
             release-artifacts/starport-linux-amd64.xz
+            release-artifacts/starport-linux-arm64.xz
             release-artifacts/SHA256SUMS
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
