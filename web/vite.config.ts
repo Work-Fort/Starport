@@ -5,6 +5,8 @@ import { defineConfig } from 'vite';
 
 // `pnpm dev` sends the API's requests to a running Starport.
 const starport = process.env.STARPORT_URL ?? 'http://127.0.0.1:17500';
+// Those for the catalogs go to a running Pylon, as Scope does it.
+const pylon = process.env.STARPORT_PYLON_URL ?? 'http://127.0.0.1:18000';
 
 export default defineConfig({
   plugins: [
@@ -19,7 +21,7 @@ export default defineConfig({
       dts: false,
     }),
   ],
-  server: { proxy: { '/api': { target: starport, changeOrigin: true } } },
+  server: { proxy: { '/api/catalog-sources': { target: pylon, changeOrigin: true }, '/api': { target: starport, changeOrigin: true } } },
   // The files are served under /ui/, and by Scope's proxy under another path.
   base: './',
   build: { target: 'esnext', outDir: 'dist', emptyOutDir: true },

@@ -37,17 +37,24 @@ export function Button(props: {
   );
 }
 
+/** Three dots, on a button for more. */
+export function Dots() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <circle cx="5" cy="12" r="2" />
+      <circle cx="12" cy="12" r="2" />
+      <circle cx="19" cy="12" r="2" />
+    </svg>
+  );
+}
+
 /** The menu at the end of a row of actions, for those that don't need a button of their own. */
 export function More(props: { children: JSX.Element }) {
   return (
     <void-dropdown-menu align="end">
       <void-dropdown-menu-trigger>
         <void-button variant="ghost" aria-label="More actions">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-            <circle cx="5" cy="12" r="2" />
-            <circle cx="12" cy="12" r="2" />
-            <circle cx="19" cy="12" r="2" />
-          </svg>
+          <Dots />
         </void-button>
       </void-dropdown-menu-trigger>
       <void-dropdown-menu-content>{props.children}</void-dropdown-menu-content>
@@ -121,17 +128,22 @@ export function JSONText(props: { label: string; value: string; onInput: (value:
   );
 }
 
-/** JSON to look into, closed at first. Scope brings the colors. */
-export function JSONDetails(props: { label: string; value: unknown }) {
+/** JSON to look into, closed at first. Scope brings the colors. `text` replaces the usual words. */
+export function JSONDetails(props: { label: string; value: unknown; text?: string }) {
   return (
     <void-collapsible>
-      <void-collapsible-trigger aria-label={props.label}>Show details</void-collapsible-trigger>
+      <void-collapsible-trigger aria-label={props.label}>{props.text ?? 'Show details'}</void-collapsible-trigger>
       <void-collapsible-content>
-        <void-code language="json" wrap>
-          <pre>
-            <code>{JSON.stringify(props.value, null, 2)}</code>
-          </pre>
-        </void-code>
+        {/* Made anew for another value: what colors it may have changed what is inside. */}
+        <Show when={JSON.stringify(props.value, null, 2)} keyed>
+          {(json: string) => (
+            <void-code language="json" wrap>
+              <pre>
+                <code>{json}</code>
+              </pre>
+            </void-code>
+          )}
+        </Show>
       </void-collapsible-content>
     </void-collapsible>
   );
@@ -142,9 +154,9 @@ export interface Option {
   label: string;
 }
 
-export function Choice(props: { label: string; value: string; options: readonly Option[]; onChange: (value: string) => void; helper?: string }) {
+export function Choice(props: { label: string; value: string; options: readonly Option[]; onChange: (value: string) => void; helper?: string; required?: boolean }) {
   return (
-    <void-field label={props.label}>
+    <void-field label={props.label} required={props.required}>
       <void-select>
         <select onChange={(e: Event) => props.onChange((e.currentTarget as HTMLSelectElement).value)}>
           <For each={props.options} keyed={(o: Option) => o.value}>
@@ -181,10 +193,35 @@ export function problem(err: unknown): string {
   }
 }
 
-export function Notice(props: { color: Color; title: string; children?: JSX.Element }) {
+/** Something small with the text that belongs to it at its side, however long that is. */
+export function Beside(props: { what: JSX.Element; children: JSX.Element }) {
+  return (
+    <void-row style="--void-rows-rule: none; --void-rows-rule-edge: none; --void-rows-padding: 0; --void-rows-surface-hover: transparent; --void-rows-surface-active: transparent; --void-measure: none">
+      {props.what}
+      <void-row-text>{props.children}</void-row-text>
+    </void-row>
+  );
+}
+
+/** The triangle in front of what stops somebody. */
+export function Warning() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M12 3 2 20.5h20z" />
+      <path d="M12 10v4.5" />
+      <path d="M12 17.5h.01" />
+    </svg>
+  );
+}
+
+export function Notice(props: { color: Color; title: string; icon?: JSX.Element; children?: JSX.Element }) {
   return (
     <void-alert color={props.color}>
-      <void-alert-title>{props.title}</void-alert-title>
+      <void-alert-title>
+        <Show when={props.icon} fallback={props.title}>
+          <Beside what={props.icon}>{props.title}</Beside>
+        </Show>
+      </void-alert-title>
       <void-alert-description>{props.children}</void-alert-description>
     </void-alert>
   );
@@ -205,12 +242,12 @@ export function trouble(error: APIError | undefined): string {
 }
 
 /** Why a question has no answer, or none that is new. */
-export function Trouble(props: { answer: Answer<unknown>; reload: () => void }) {
+export function Trouble(props: { answer: Answer<unknown>; reload: () => void; title?: string }) {
   const error = () => props.answer.error;
   return (
     <Show when={error()}>
       <void-alert color={error()?.unreachable ? 'error' : 'warning'}>
-        <void-alert-title>{trouble(error())}</void-alert-title>
+        <void-alert-title>{props.title ?? trouble(error())}</void-alert-title>
         <void-alert-description>{props.answer.data === undefined ? error()?.message : 'This may be out of date.'}</void-alert-description>
         <void-alert-actions>
           <Button size="sm" onPress={props.reload}>
@@ -234,6 +271,26 @@ function focusIn(dialog: HTMLElement) {
   dialog.querySelector<HTMLElement>('form :is(input, select, textarea), form void-button')?.focus();
 }
 
+/** Why something can't be done yet, with all there is to do about it. */
+export class Blocked extends Error {
+  constructor(
+    readonly title: string,
+    readonly problems: string[],
+  ) {
+    super(problems.join(' '));
+    this.name = 'Blocked';
+  }
+}
+
+/** Sentences below each other. */
+export function Lines(props: { items: readonly string[] }) {
+  return (
+    <void-stack gap="tight">
+      <For each={props.items}>{(line) => <span>{line}</span>}</For>
+    </void-stack>
+  );
+}
+
 /**
  * A dialog that does one thing. It stays open with the reason when that fails,
  * and closes once it is done. Nothing happens when it is cancelled.
@@ -246,12 +303,14 @@ export function ActionDialog(props: {
   disabled?: boolean;
   /** The safe way out has the focus and stands out. */
   safe?: boolean;
+  /** `run` says itself which fields are wrong, and not the browser one at a time. */
+  checked?: boolean;
   run: () => Promise<unknown>;
   onClose: () => void;
   children: JSX.Element;
 }) {
   const [busy, setBusy] = createSignal(false);
-  const [error, setError] = createSignal('');
+  const [error, setError] = createSignal<{ title: string; lines: string[]; blocked?: boolean } | undefined>(undefined);
   let running = false;
   let gone = false;
   onCleanup(() => {
@@ -262,12 +321,12 @@ export function ActionDialog(props: {
     if (running || props.disabled) return;
     running = true;
     setBusy(true);
-    setError('');
+    setError(undefined);
     try {
       await props.run();
       if (!gone) props.onClose();
     } catch (err) {
-      if (!gone) setError(problem(err));
+      if (!gone) setError(err instanceof Blocked ? { title: err.title, lines: err.problems, blocked: true } : { title: "That didn't work", lines: [problem(err)] });
     } finally {
       running = false;
       if (!gone) setBusy(false);
@@ -278,20 +337,23 @@ export function ActionDialog(props: {
       prop:open={true}
       ref={[on('void-close', () => props.onClose()), on('void-open', (_, el) => requestAnimationFrame(() => focusIn(el)))]}
     >
-      <form onSubmit={submit}>
+      <form onSubmit={submit} novalidate={props.checked}>
         <void-dialog-title>{props.title}</void-dialog-title>
         <void-dialog-body>
           <void-stack gap="stack">
             {props.children}
             <Show when={error()}>
-              <Notice color="error" title="That didn't work">
-                {error()}
-              </Notice>
+              {/* In a long dialog it is out of sight, below what is being looked at. */}
+              <div ref={(el) => requestAnimationFrame(() => el.scrollIntoView?.({ block: 'nearest' }))}>
+                <Notice color="error" title={error()!.title} icon={error()!.blocked ? <Warning /> : undefined}>
+                  <Lines items={error()!.lines} />
+                </Notice>
+              </div>
             </Show>
           </void-stack>
         </void-dialog-body>
         <void-dialog-actions>
-          <Button variant={props.safe ? 'filled' : 'ghost'} autofocus={props.safe} onPress={() => props.onClose()}>
+          <Button variant={props.safe ? 'filled' : 'outline'} autofocus={props.safe} onPress={() => props.onClose()}>
             {props.cancel ?? 'Cancel'}
           </Button>
           <void-button
