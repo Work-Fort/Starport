@@ -471,7 +471,7 @@ function Following(props: { client: Client; accepted: Accepted }) {
     if (!s) return operation(now()!.operation.state);
     return s.desiredState === InstallationDesiredState.STOPPED ? { label: 'Stopped', color: 'default' as const } : lifecycle(s.lifecycleState);
   };
-  const link = () => <Link to={{ view: 'installation', project: at.project, id: at.id, tab: 'overview' }}>{name}</Link>;
+  const link = (text: string) => <Link to={{ view: 'installation', project: at.project, id: at.id, tab: 'overview' }}>{text}</Link>;
   return (
     <>
       <Trouble answer={answer()} reload={reload} />
@@ -479,7 +479,7 @@ function Following(props: { client: Client; accepted: Accepted }) {
         fallback={
           <Notice color="info" title="Installation started. Waiting for components to become ready." icon={<void-spinner size="sm" aria-hidden="true" />}>
             <void-stack gap="tight">
-              {link()}
+              {link('View installation')}
               <Show when={why()}>
                 <span>{why()}</span>
               </Show>
@@ -489,13 +489,13 @@ function Following(props: { client: Client; accepted: Accepted }) {
       >
         <Match when={now()?.is === 'ready'}>
           <Notice color="success" title="Running">
-            {link()}
+            {link(name)}
           </Notice>
         </Match>
         <Match when={now()?.is === 'failed'}>
           <Notice color="error" title={ended().label}>
             <void-stack gap="tight">
-              {link()}
+              {link(name)}
               <Show when={why()}>
                 <span>{why()}</span>
               </Show>

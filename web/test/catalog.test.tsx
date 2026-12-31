@@ -416,6 +416,8 @@ describe('Install', () => {
     await start();
     expect(alerts()).toEqual([STARTED]);
     expect([alert(STARTED)!.querySelectorAll('void-spinner').length, el.querySelector('void-progress')]).toEqual([1, null]);
+    const link = alert(STARTED)!.querySelector('a')!;
+    expect([link.textContent, link.getAttribute('href')]).toEqual(['View installation', '/forts/home/starport/projects/prj_a/installations/spi_1']);
     answers[OPERATION] = { operation_id: 'spo_1', state: 'OPERATION_STATE_SUCCEEDED' };
     answers[STATUS] = status('STARTING');
     await vi.advanceTimersByTimeAsync(3100);
