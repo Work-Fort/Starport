@@ -324,9 +324,10 @@ the entry and of the image. It never has the image itself: Starport [copies it](
 | `--catalog-id` | `STARPORT_CATALOG_ID` | which of them, if several have the app |
 | `--catalog-url` | `STARPORT_CATALOG_URL` | the catalog itself. Without `--pylon-url`, `install` needs `--catalog-id` too. A catalog gets no credentials |
 
-There is no default catalog. `catalog` doesn't call Starport, so it has no `--url`. With
-`--json`, `catalog search` prints `{"apps": [{"catalog_id", "catalog_url", "app"}]}`, and
-`catalog show` one of these; `app` is the entry as in the catalog.
+There is no default catalog. One at an `http://` address works, with a warning. `catalog`
+doesn't call Starport, so it has no `--url`. With `--json`, `catalog search` prints
+`{"apps": [{"catalog_id", "catalog_url", "app"}]}`, and `catalog show` one of these; `app`
+is the entry as in the catalog.
 
 | Flag of `install` | |
 |---|---|

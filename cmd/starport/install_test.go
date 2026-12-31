@@ -11,6 +11,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Work-Fort/Starport/internal/infra/enginetest"
@@ -300,6 +301,71 @@ func TestCLIInstallOnlyFromApprovedCatalogs(t *testing.T) {
 		ann.refused(installWiki(), "which catalog?")
 		f.nothing("refusals")
 	})
+}
+
+func TestCLICatalogAllowsSelfHostedHttpWithWarningAndRejectsBadURLs(t *testing.T) {
+	t.Parallel()
+	var catalogCalls, pylonCalls atomic.Int32
+	catalog := http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
+		catalogCalls.Add(1)
+		_, _ = io.WriteString(rw, `{"schema_version": 1, "apps": [{"id": "org-wiki", "name": "wiki", "label": "Wiki"}]}`)
+	})
+	plain, encrypted := httptest.NewServer(catalog), httptest.NewTLSServer(catalog)
+	defer plain.Close()
+	defer encrypted.Close()
+	var listed string // the address that Pylon has
+	pylon := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
+		pylonCalls.Add(1)
+		_ = json.NewEncoder(rw).Encode(obj{"catalog_sources": []obj{{"id": "cat_1", "name": "Ours", "url": listed}}})
+	}))
+	defer pylon.Close()
+	sh, address := shell{t, nil}, plain.URL+"/catalog.json"
+	warning := "Warning: reading catalog " + address + " without encryption. Use an https:// address if there is one.\n"
+	reads := [][]string{{"catalog", "search", "wiki"}, {"catalog", "show", "org-wiki"}}
+	install := []string{"install", "org-wiki", "--project", "prj_a"}
+
+	listed = address
+	for _, from := range [][]string{{"--catalog-url", address}, {"--pylon-url", pylon.URL}} {
+		for _, read := range reads {
+			out, notes := sh.ok(slices.Concat(read, from, []string{"--json"})...)
+			if notes != warning || !strings.Contains(out, "org-wiki") || strings.Contains(out, "Warning") {
+				t.Errorf("%v %v: got %q, and on stderr %q", read, from, out, notes)
+			}
+		}
+		// This one lacks inputs, but it has read the catalog by then.
+		if _, notes, err := sh.run(slices.Concat(install, from)...); err == nil || notes != warning {
+			t.Errorf("install %v: got %v, and on stderr %q", from, err, notes)
+		}
+	}
+	// The certificate isn't trusted, so this fails, but not for want of encryption.
+	if _, notes, err := sh.run("catalog", "search", "--catalog-url", encrypted.URL+"/catalog.json"); err == nil || notes != "" {
+		t.Errorf("HTTPS: got %v, and on stderr %q", err, notes)
+	}
+
+	host := strings.TrimPrefix(address, "http://")
+	for _, bad := range []string{"ftp://" + host, "file:///catalog.json", host, "/catalog.json", "http://user:hunter2@" + host, "https://user:hunter2@" + host} {
+		for _, command := range append(slices.Clone(reads), install) {
+			catalogCalls.Store(0)
+			pylonCalls.Store(0)
+			refused := func(from []string, want string) {
+				out, notes, err := sh.run(slices.Concat(command, from)...)
+				if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "want http:// or https://") {
+					t.Errorf("%v %v: got %v", command, from, err)
+				} else if strings.Contains(out+notes+err.Error(), "hunter2") {
+					t.Errorf("%v %v shows the password: %q %q %v", command, from, out, notes, err)
+				}
+			}
+			refused([]string{"--catalog-url", bad, "--pylon-url", pylon.URL}, "--catalog-url")
+			if n := pylonCalls.Load(); n != 0 {
+				t.Errorf("%v %s: Pylon got %d requests", command, bad, n)
+			}
+			listed = bad
+			refused([]string{"--pylon-url", pylon.URL}, "cat_1 in Pylon")
+			if n := catalogCalls.Load(); n != 0 {
+				t.Errorf("%v %s: the catalog got %d requests", command, bad, n)
+			}
+		}
+	}
 }
 
 // TestCLIInstallPinsTheImage: another image under the same version is never run.

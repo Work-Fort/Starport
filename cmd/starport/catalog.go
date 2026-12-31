@@ -40,7 +40,7 @@ func catalogCommand() *cobra.Command {
 			}
 			var apps []apiclient.App
 			for _, s := range sources {
-				err := inCatalog(cmd.Context(), s, func(c *armory.Catalog) { apps = append(apps, apiclient.Search(s, c, strings.Join(args, ""))...) })
+				err := inCatalog(cmd, s, func(c *armory.Catalog) { apps = append(apps, apiclient.Search(s, c, strings.Join(args, ""))...) })
 				if err != nil {
 					return err
 				}
@@ -75,8 +75,8 @@ func catalogCommand() *cobra.Command {
 func sourcesOf(cmd *cobra.Command) ([]apiclient.Source, error) {
 	id, address := setting(cmd, "catalog-id"), setting(cmd, "catalog-url")
 	if address != "" {
-		if u, err := url.Parse(address); err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil {
-			return nil, errors.New("--catalog-url: want http:// or https:// with a host, and no user")
+		if _, err := catalogAddress(address); err != nil {
+			return nil, fmt.Errorf("--catalog-url: %w", err)
 		}
 	}
 	if setting(cmd, "pylon-url") == "" {
@@ -107,9 +107,27 @@ func sourcesOf(cmd *cobra.Command) ([]apiclient.Source, error) {
 	return []apiclient.Source{{URL: address}}, nil // to look at, but not to install from
 }
 
-// inCatalog reads a catalog. No credentials are sent there.
-func inCatalog(ctx context.Context, s apiclient.Source, do func(*armory.Catalog)) error {
-	ctx, cancel := context.WithTimeout(ctx, catalogTimeout)
+// catalogAddress checks the address of a catalog. The error doesn't quote it, as it may
+// have a password.
+func catalogAddress(address string) (*url.URL, error) {
+	u, err := url.Parse(address)
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil {
+		return nil, errors.New("want http:// or https:// with a host, and no user")
+	}
+	return u, nil
+}
+
+// inCatalog reads a catalog. No credentials are sent there. Plain HTTP is fine for one that
+// people host themselves, but they hear of it.
+func inCatalog(cmd *cobra.Command, s apiclient.Source, do func(*armory.Catalog)) error {
+	u, err := catalogAddress(s.URL)
+	if err != nil {
+		return fmt.Errorf("the address of the catalog %s in Pylon: %w", s.ID, err)
+	}
+	if u.Scheme == "http" {
+		cmd.PrintErrf("Warning: reading catalog %s without encryption. Use an https:// address if there is one.\n", s.URL)
+	}
+	ctx, cancel := context.WithTimeout(cmd.Context(), catalogTimeout)
 	defer cancel()
 	c, err := armory.New(nil, "").Catalog(ctx, s.URL)
 	if err != nil {
@@ -127,7 +145,7 @@ func findApp(cmd *cobra.Command, id string) (apiclient.App, error) {
 	}
 	var found []apiclient.App
 	for _, s := range sources {
-		if err := inCatalog(cmd.Context(), s, func(c *armory.Catalog) {
+		if err := inCatalog(cmd, s, func(c *armory.Catalog) {
 			if app, ok := apiclient.Find(s, c, id); ok {
 				found = append(found, app)
 			}
