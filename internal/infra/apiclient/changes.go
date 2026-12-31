@@ -28,6 +28,9 @@ type Change struct {
 	of *Ref
 	// confirm is what the caller takes for the slug of the installation, if that matters.
 	confirm *string
+	// enrolls is the slug that a new installation needs an enrollment for, if a refusal
+	// should say so.
+	enrolls string
 }
 
 // Terms are what every change says besides what it is.
@@ -166,7 +169,7 @@ func (c *Client) Do(ctx context.Context, change Change, terms Terms) (*Answer, e
 	if err != nil {
 		return nil, err
 	}
-	raw, err := c.call(ctx, http.MethodPost, change.path, nil, body, http.StatusAccepted)
+	raw, err := c.call(ctx, http.MethodPost, inProjects(change.path), nil, body, http.StatusAccepted)
 	if err == nil {
 		return &Answer{JSON: raw, layOut: started}, nil
 	}
@@ -175,7 +178,7 @@ func (c *Client) Do(ctx context.Context, change Change, terms Terms) (*Answer, e
 	var refused *Error
 	var network *net.OpError
 	if errors.As(err, &invalid) || errors.As(err, &refused) && refused.Status < 500 || errors.As(err, &network) && network.Op == "dial" {
-		return nil, err
+		return nil, c.explain(ctx, change, err)
 	}
 	again := "--idempotency-key " + quote(m.Get(key).String())
 	if generation != nil {

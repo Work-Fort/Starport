@@ -17,13 +17,15 @@ const defaultURL = "http://127.0.0.1:17500"
 
 // connectionFlags are those of every command that calls a running Starport. Each is
 // also read from the environment.
-var connectionFlags = []struct{ name, fallback, usage string }{
+var connectionFlags = []envFlag{
 	{"url", defaultURL, "address of Starport"},
 	{"ca-cert", "", "file with the certificate authorities to trust instead of the system's (PEM)"},
 	{"client-cert", "", "file with the client certificate to sign in with (PEM); needs --client-key"},
 	{"client-key", "", "file with the key of --client-cert (PEM)"},
 	{"token-file", "", "file with the bearer token to sign in with"},
 }
+
+type envFlag struct{ name, fallback, usage string }
 
 func envOf(flag string) string {
 	return "STARPORT_" + strings.ToUpper(strings.ReplaceAll(flag, "-", "_"))
@@ -32,24 +34,35 @@ func envOf(flag string) string {
 // group is a command that only holds those below it, which all call Starport.
 func group(use, short string, below ...*cobra.Command) *cobra.Command {
 	c := &cobra.Command{Use: use, Short: short, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() }}
-	for _, f := range connectionFlags {
-		c.PersistentFlags().String(f.name, f.fallback, f.usage+" ("+envOf(f.name)+")")
-	}
+	addFlags(c, connectionFlags)
 	c.PersistentFlags().Bool("json", false, "print the answer of the API as it is")
 	c.AddCommand(below...)
 	return c
 }
 
-// connect reads the flags, and the environment for those that aren't given.
-func connect(cmd *cobra.Command) (*apiclient.Client, error) {
-	get := func(name string) string {
-		flag := cmd.Flags().Lookup(name)
-		if env := os.Getenv(envOf(name)); env != "" && !flag.Changed {
-			return env
-		}
-		return flag.Value.String()
+// addFlags adds flags that are also read from the environment.
+func addFlags(c *cobra.Command, flags []envFlag) {
+	for _, f := range flags {
+		c.PersistentFlags().String(f.name, f.fallback, f.usage+" ("+envOf(f.name)+")")
 	}
-	client, err := apiclient.New(apiclient.Config{URL: get("url"), CACert: get("ca-cert"), ClientCert: get("client-cert"),
+}
+
+// setting is the value of such a flag, or of the environment if it isn't given.
+func setting(cmd *cobra.Command, name string) string {
+	flag := cmd.Flags().Lookup(name)
+	if env := os.Getenv(envOf(name)); env != "" && !flag.Changed {
+		return env
+	}
+	return flag.Value.String()
+}
+
+// connect connects to Starport.
+func connect(cmd *cobra.Command) (*apiclient.Client, error) { return connectTo(cmd, "url") }
+
+// connectTo connects to the address in a flag, as the caller that the others name.
+func connectTo(cmd *cobra.Command, address string) (*apiclient.Client, error) {
+	get := func(name string) string { return setting(cmd, name) }
+	client, err := apiclient.New(apiclient.Config{URL: get(address), Flag: "--" + address, CACert: get("ca-cert"), ClientCert: get("client-cert"),
 		ClientKey: get("client-key"), TokenFile: get("token-file")})
 	if err != nil {
 		return nil, err
@@ -165,5 +178,7 @@ func apiCommands() []*cobra.Command {
 		group("jobs", "Run jobs of an installation, and show their runs", append(jobChanges(),
 			list("list", "List job runs, the newest first", apiclient.Jobs),
 			part("job-run-id", "Show a job run", apiclient.Job))...),
+		catalogCommand(),
+		installCommand(),
 	}
 }

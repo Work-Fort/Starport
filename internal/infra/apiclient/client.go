@@ -32,6 +32,8 @@ const (
 // Config says where Starport is, and who calls. All but URL may be empty.
 type Config struct {
 	URL string
+	// Flag is the one that URL is from, for errors. Empty means --url.
+	Flag string
 	// CACert is a PEM file with the authorities to trust instead of the system's.
 	CACert string
 	// ClientCert and ClientKey are PEM files, and only valid together.
@@ -43,15 +45,19 @@ type Config struct {
 // Client calls one Starport.
 type Client struct {
 	base  *url.URL
+	flag  string
 	token string
 	http  *http.Client
 }
 
 // New reads the files of the configuration. Nothing is sent yet.
 func New(c Config) (*Client, error) {
+	if c.Flag == "" {
+		c.Flag = "--url"
+	}
 	u, err := url.Parse(c.URL)
 	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return nil, errors.New("--url: want http:// or https:// with a host, and no user or query") // the cause may quote a password
+		return nil, errors.New(c.Flag + ": want http:// or https:// with a host, and no user or query") // the cause may quote a password
 	}
 	config := &tls.Config{MinVersion: tls.VersionTLS12}
 	if c.CACert != "" {
@@ -69,7 +75,7 @@ func New(c Config) (*Client, error) {
 	}
 	if c.ClientCert != "" {
 		if u.Scheme != "https" {
-			return nil, errors.New("--client-cert needs an https:// --url")
+			return nil, errors.New("--client-cert needs an https:// " + c.Flag)
 		}
 		cert, err := tls.LoadX509KeyPair(c.ClientCert, c.ClientKey)
 		if err != nil {
@@ -78,7 +84,7 @@ func New(c Config) (*Client, error) {
 		// Sent whatever authorities the server names, so that it can say what is wrong.
 		config.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return &cert, nil }
 	}
-	out := &Client{base: u}
+	out := &Client{base: u, flag: c.Flag}
 	if c.TokenFile != "" {
 		raw, err := os.ReadFile(c.TokenFile)
 		if err != nil {
@@ -113,6 +119,8 @@ type Error struct {
 	Generation int64
 	// Operation is the one that is in the way, if there is one.
 	Operation string
+	// advice replaces what is said by default to do about it.
+	advice string
 }
 
 // idError is about an ID that can't be part of a path.
@@ -138,6 +146,9 @@ func (e *Error) Error() string {
 
 // hint says what to do about it.
 func (e *Error) hint() string {
+	if e.advice != "" {
+		return e.advice
+	}
 	switch e.Code {
 	case "STALE_GENERATION":
 		return fmt.Sprintf("It is at generation %d now. If the change is still right, send it with --expected-generation %[1]d, or without the flag.", e.Generation)
@@ -146,12 +157,15 @@ func (e *Error) hint() string {
 			return "Wait for operation " + clean(e.Operation) + "."
 		}
 	case "IDEMPOTENCY_CONFLICT":
-		return "To repeat a change, give the same --expected-generation as well. For another change, leave --idempotency-key out."
+		return "To repeat a change, give the same flags and files, and the same --expected-generation if it has one. For another change, leave --idempotency-key out."
 	}
 	switch e.Status {
 	case http.StatusUnauthorized:
 		return "Check --token-file, or --client-cert and --client-key."
 	case http.StatusForbidden:
+		if e.Field != "" {
+			return "Ask an operator to allow it."
+		}
 		return "Ask an operator for a grant on the project."
 	case http.StatusNotFound:
 		if e.Code == "" {
@@ -164,16 +178,19 @@ func (e *Error) hint() string {
 
 // Read asks for a resource.
 func (c *Client) Read(ctx context.Context, r Resource) (*Answer, error) {
-	body, err := c.call(ctx, http.MethodGet, r.path, r.query, nil, http.StatusOK)
+	body, err := c.call(ctx, http.MethodGet, inProjects(r.path), r.query, nil, http.StatusOK)
 	if err != nil {
 		return nil, err
 	}
 	return &Answer{JSON: body, layOut: r.layOut}, nil
 }
 
+// inProjects is a path below that of all projects.
+func inProjects(path []string) []string { return append([]string{"api", "v1", "projects"}, path...) }
+
 // call returns the JSON of an answer with the status want. A body is JSON too.
 func (c *Client) call(ctx context.Context, method string, path []string, query url.Values, send []byte, want int) ([]byte, error) {
-	escaped := []string{"api", "v1", "projects"}
+	var escaped []string
 	for _, p := range path {
 		if p == "" || p == "." || p == ".." { // these would name something else
 			return nil, &idError{p}
@@ -199,7 +216,7 @@ func (c *Client) call(ctx context.Context, method string, path []string, query u
 		if errors.As(err, &u) {
 			err = u.Err // without the query
 		}
-		return nil, fmt.Errorf("no answer from %s: %w\nCheck --url, --ca-cert, and whether the address needs --client-cert", c.base.Redacted(), err)
+		return nil, fmt.Errorf("no answer from %s: %w\nCheck %s, --ca-cert, and whether the address needs --client-cert", c.base.Redacted(), err, c.flag)
 	}
 	defer res.Body.Close() //nolint:errcheck // only read
 	body, err := io.ReadAll(io.LimitReader(res.Body, maxAnswer+1))
@@ -214,7 +231,7 @@ func (c *Client) call(ctx context.Context, method string, path []string, query u
 	}
 	body = bytes.TrimSpace(body)
 	if !json.Valid(body) {
-		return nil, errors.New("the answer isn't JSON; check that --url is the address of a Starport")
+		return nil, fmt.Errorf("the answer isn't JSON; check that %s is right", c.flag)
 	}
 	return body, nil
 }
