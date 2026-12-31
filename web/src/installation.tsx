@@ -22,8 +22,8 @@ import { Link, NavContext } from './nav';
 import { may, type Permission, type ProjectAccess } from './permissions';
 import { createQuery } from './query';
 import type { Tab } from './route';
-import { databaseOf, healthy, issues, major, type Issue } from './summary';
-import { ActionDialog, Button, isJSON, JSONText, Loading, MenuItem, More, Short, State, Table, Text, Trouble, type Color } from './ui';
+import { databaseOf, healthy, issues, major, restartColor, worst, type Issue } from './summary';
+import { ActionDialog, Button, isJSON, JSONText, Loading, MenuItem, More, Remark, Short, State, Table, Text, Trouble } from './ui';
 
 /** How often to look while an operation is under way, and otherwise. */
 export const BUSY = 3_000;
@@ -339,7 +339,7 @@ function Attention(props: { found: readonly Issue[] }) {
                 <dd>
                   <void-stack gap="tight">
                     <strong>{f.part}</strong>
-                    <For each={f.is}>{(is) => <State is={is} />}</For>
+                    <For each={f.is}>{(is) => <Remark is={is} />}</For>
                   </void-stack>
                 </dd>
               </div>
@@ -350,8 +350,6 @@ function Attention(props: { found: readonly Issue[] }) {
     </Part>
   );
 }
-
-const worst = (found: readonly Issue[]): Color => (found.some((f) => f.is.some((is) => is.color === 'error')) ? 'error' : 'warning');
 
 /** How the app is. What only matters when something is looked into is closed at first. */
 function Overview(props: { installation: Installation; status: InstallationStatus; manage: () => void }) {
@@ -529,9 +527,7 @@ function Components(props: { components: readonly ComponentStatus[] }) {
                   <div>
                     <dt>Restarts</dt>
                     <dd>
-                      <Show when={c.restarts > 0} fallback="0">
-                        <State is={{ label: String(c.restarts), color: 'warning' }} />
-                      </Show>
+                      <Remark is={{ label: String(c.restarts), color: restartColor(c.restarts) }} />
                     </dd>
                   </div>
                   <div>

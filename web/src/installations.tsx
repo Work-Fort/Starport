@@ -4,13 +4,13 @@ import type { JSX } from '@solidjs/web';
 import { createMemo, createSignal, For, Show, untrack } from 'solid-js';
 import { createKeys, type APIError, type Client, type Ref } from './client';
 import { on } from './events';
-import { binding, database, kind, lifecycle, UNKNOWN, visibility, type Color } from './format';
+import { binding, database, kind, UNKNOWN, visibility, type Color } from './format';
 import { Link } from './nav';
 import { mayCreate, type ProjectAccess } from './permissions';
 import { createQuery } from './query';
 import { createStatuses } from './statuses';
-import { count, databaseOf, healthy, major, MISSING_SECRETS, restarts, UNHEALTHY, type Counts } from './summary';
-import { ActionDialog, Button, Choice, isJSON, JSONText, Loading, Notice, PAGE_SIZE, Pages, State, Text, Trouble } from './ui';
+import { count, databaseOf, healthy, major, MISSING_SECRETS, overall, restarts, UNHEALTHY, type Counts } from './summary';
+import { ActionDialog, Button, Choice, isJSON, JSONText, Loading, Notice, PAGE_SIZE, Pages, Remark, State, Text, Trouble } from './ui';
 
 /** As many as are read. The service can't search, so the search is over these. */
 export const MOST = 1000;
@@ -117,85 +117,91 @@ export function Installations(props: { client: Client }) {
           </Show>
         </void-actions>
       </void-page-head>
-      <Show when={(answer().data?.projects.length ?? 0) > 0}>
-        <Strip counts={counts()} />
-      </Show>
-      <void-section>
-        <void-toolbar label="Filters">
-          <Choice
-            label="Project"
-            value={project()}
-            options={[{ value: '', label: 'All projects' }, ...projects().map((p) => ({ value: p.project_id, label: p.project_id }))]}
-            onChange={(id) => {
-              setPage(1);
-              setProject(id);
-            }}
-          />
-          <void-field label="Search">
-            <void-input
-              type="search"
-              autocomplete="off"
-              ref={on<{ value: string }>('void-input', (d) => {
-                setPage(1);
-                setSearch(d.value.trim());
-              })}
-            />
-          </void-field>
-          <void-field label="Include uninstalled">
-            <void-switch
-              prop:checked={uninstalled()}
-              ref={on<{ checked: boolean }>('void-change', (d) => {
-                setPage(1);
-                setUninstalled(d.checked);
-              })}
-            />
-          </void-field>
-        </void-toolbar>
-        <Trouble answer={answer()} reload={refresh} />
-        <Show when={!answer().error && statuses.error()}>
-          <Trouble answer={{ data: true, at: 0, error: statuses.error(), loading: false }} reload={refresh} />
+      <void-stack gap="stack">
+        <Show when={(answer().data?.projects.length ?? 0) > 0}>
+          <Strip counts={counts()} />
         </Show>
-        <Show when={!answer().data && answer().loading}>
-          <Loading />
-        </Show>
-        <Show when={answer().data}>
-          <Show when={answer().data!.missing.length > 0}>
-            <Notice color="warning" title="Some projects can't be shown">
-              {answer().data!.missing.join(', ')}
-            </Notice>
+        <void-section gap="stack">
+          <void-toolbar label="Filters">
+            <void-cluster gap="inside" valign="end">
+              <Choice
+                label="Project"
+                value={project()}
+                options={[{ value: '', label: 'All projects' }, ...projects().map((p) => ({ value: p.project_id, label: p.project_id }))]}
+                onChange={(id) => {
+                  setPage(1);
+                  setProject(id);
+                }}
+              />
+              <void-field label="Search">
+                <void-input
+                  type="search"
+                  autocomplete="off"
+                  ref={on<{ value: string }>('void-input', (d) => {
+                    setPage(1);
+                    setSearch(d.value.trim());
+                  })}
+                />
+              </void-field>
+              {/* As high as the fields, to be level with them and not with their labels. */}
+              <void-switch
+                style="min-block-size: var(--void-control-height)"
+                prop:checked={uninstalled()}
+                ref={on<{ checked: boolean }>('void-change', (d) => {
+                  setPage(1);
+                  setUninstalled(d.checked);
+                })}
+              >
+                Include uninstalled
+              </void-switch>
+            </void-cluster>
+          </void-toolbar>
+          <Trouble answer={answer()} reload={refresh} />
+          <Show when={!answer().error && statuses.error()}>
+            <Trouble answer={{ data: true, at: 0, error: statuses.error(), loading: false }} reload={refresh} />
           </Show>
-          <Show when={answer().data!.cut}>
-            <Notice color="info" title={`Only ${MOST} installations are shown`}>
-              Choose a project to see fewer.
-            </Notice>
+          <Show when={!answer().data && answer().loading}>
+            <Loading />
           </Show>
-          <Show
-            when={answer().data!.projects.length > 0}
-            fallback={
-              <void-empty bordered>
-                <h3>No projects</h3>
-                <p>Ask an administrator for access.</p>
-              </void-empty>
-            }
-          >
+          <Show when={answer().data}>
+            <Show when={answer().data!.missing.length > 0}>
+              <Notice color="warning" title="Some projects can't be shown">
+                {answer().data!.missing.join(', ')}
+              </Notice>
+            </Show>
+            <Show when={answer().data!.cut}>
+              <Notice color="info" title={`Only ${MOST} installations are shown`}>
+                Choose a project to see fewer.
+              </Notice>
+            </Show>
             <Show
-              when={shown().length > 0}
+              when={answer().data!.projects.length > 0}
               fallback={
                 <void-empty bordered>
-                  <h3>{filtered() ? 'No matching installations' : 'No installations yet'}</h3>
+                  <h3>No projects</h3>
+                  <p>Ask an administrator for access.</p>
                 </void-empty>
               }
             >
-              <void-card-grid style="--void-card-grid-min: 21rem">
-                <For each={shown()} keyed={(i: Installation) => i.installationId}>
-                  {(i) => <AppCard client={props.client} installation={i()} status={statuses.of(i())} />}
-                </For>
-              </void-card-grid>
+              <Show
+                when={shown().length > 0}
+                fallback={
+                  <void-empty bordered>
+                    <h3>{filtered() ? 'No matching installations' : 'No installations yet'}</h3>
+                  </void-empty>
+                }
+              >
+                <void-card-grid style="--void-card-grid-min: 21rem">
+                  <For each={shown()} keyed={(i: Installation) => i.installationId}>
+                    {(i) => <AppCard client={props.client} installation={i()} status={statuses.of(i())} />}
+                  </For>
+                </void-card-grid>
+              </Show>
+              <Pages label="Installations" total={pages()} page={at()} go={setPage} />
             </Show>
-            <Pages label="Installations" total={pages()} page={at()} go={setPage} />
           </Show>
-        </Show>
-      </void-section>
+        </void-section>
+      </void-stack>
       <Show when={creating()}>
         <NewDialog client={props.client} projects={writable()} project={project()} created={refresh} onClose={() => setCreating(false)} />
       </Show>
@@ -285,7 +291,7 @@ function AppCard(props: { client: Client; installation: Installation; status: In
         <void-card-title role="heading" aria-level="2">
           <Link to={{ view: 'installation', project: i().projectId, id: i().installationId, tab: 'overview' }}>{title(i())}</Link>
         </void-card-title>
-        <State is={lifecycle((status() ?? i()).lifecycleState)} />
+        <State is={overall(i(), status())} />
         <void-card-description>
           {i().slug} · {i().projectId}
         </void-card-description>
@@ -330,7 +336,7 @@ function AppCard(props: { client: Client; installation: Installation; status: In
                         </void-cluster>
                         <Show when={wrong().length > 0}>
                           <void-cluster justify="end">
-                            <For each={wrong()}>{(is) => <State is={is} />}</For>
+                            <For each={wrong()}>{(is) => <Remark is={is} />}</For>
                           </void-cluster>
                         </Show>
                       </void-stack>

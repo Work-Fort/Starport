@@ -13,11 +13,14 @@ import {
   type InstallationStatus,
   type ManagedDatabase,
 } from '@workfort/proto';
-import { binding, database, health, lifecycle, pin, upstreamTLS, type Named } from './format';
+import { binding, database, health, lifecycle, pin, upstreamTLS, type Color, type Named } from './format';
 
 export const UNHEALTHY: Named = { label: 'Unhealthy', color: 'error' };
 export const MISSING_SECRETS: Named = { label: 'Missing secrets', color: 'error' };
-export const restarts = (n: number): Named => ({ label: n === 1 ? '1 restart' : `${n} restarts`, color: 'warning' });
+/** From how many restarts on they are trouble. One or two are normal. */
+const MANY_RESTARTS = 3;
+export const restartColor = (n: number): Color => (n >= MANY_RESTARTS ? 'warning' : 'default');
+export const restarts = (n: number): Named => ({ label: n === 1 ? '1 restart' : `${n} restarts`, color: restartColor(n) });
 
 /** A part that people have to look at, and all that is wrong with it. */
 export interface Issue {
@@ -53,6 +56,16 @@ export function issues(i: Installation, status?: InstallationStatus): Issue[] {
     }
   for (const p of status?.pins ?? []) if (p.state === ImagePinState.DRIFTED) add('Image pins', p.name, pin(p.state));
   return found;
+}
+
+/** The color of the worst of them. */
+export const worst = (found: readonly Issue[]): Color => (found.some((f) => f.is.some((is) => is.color === 'error')) ? 'error' : 'warning');
+
+/** How an installation is at first glance: one that needs attention doesn't look like it runs well. */
+export function overall(i: Installation, status?: InstallationStatus): Named {
+  const state = (status ?? i).lifecycleState;
+  const found = state === InstallationLifecycleState.RUNNING ? issues(i, status) : [];
+  return found.length > 0 ? { label: 'Needs attention', color: worst(found) } : lifecycle(state);
 }
 
 const unverified = (b: IngressBinding) => b.state === IngressBindingState.BOUND && b.upstreamTlsServerName !== '' && !b.protectedHopVerified;
