@@ -10,7 +10,7 @@ import { mayCreate, type ProjectAccess } from './permissions';
 import { createQuery } from './query';
 import { createStatuses } from './statuses';
 import { count, databaseOf, healthy, major, MISSING_SECRETS, restarts, UNHEALTHY, type Counts } from './summary';
-import { ActionDialog, Bar, Button, Choice, isJSON, JSONText, Loading, Notice, PAGE_SIZE, Pages, State, Text, Trouble } from './ui';
+import { ActionDialog, Button, Choice, isJSON, JSONText, Loading, Notice, PAGE_SIZE, Pages, State, Text, Trouble } from './ui';
 
 /** As many as are read. The service can't search, so the search is over these. */
 export const MOST = 1000;
@@ -326,10 +326,7 @@ function AppCard(props: { client: Client; installation: Installation; status: In
                     <Show when={components().length > 0} fallback={<Quiet>No components</Quiet>}>
                       <void-stack gap="tight">
                         <void-cluster justify="end">
-                          <void-stack gap="tight">
-                            <State is={healthy(components())} />
-                            <Bar is={healthy(components())} />
-                          </void-stack>
+                          <State is={healthy(components())} />
                         </void-cluster>
                         <Show when={wrong().length > 0}>
                           <void-cluster justify="end">

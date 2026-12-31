@@ -198,14 +198,14 @@ describe('the installations', () => {
     expect(facts(card('Team wiki'))).toEqual({ Routing: 'wiki.example.comPrivate', Components: '2 of 2 healthy1 restart', Database: 'PostgreSQL 17 · 20 GiB' });
     expect(facts(card('Company blog'))).toEqual({ Routing: 'No routes', Components: 'No components', Database: 'No database' });
     expect(text()).not.toContain('Generation');
-    expect(el.querySelector('void-progress[indeterminate]')).toBeNull();
+    expect(el.querySelector('void-progress')).toBeNull();
     unmount(el);
     instead = troubled;
     await open();
     const wiki = card('Team wiki');
     expect(facts(wiki).Components).toBe('0 of 2 healthyUnhealthyMissing secrets14 restarts');
     expect(wiki.textContent).toContain('In progressRollout');
-    expect(wiki.querySelector('void-progress[indeterminate]')).not.toBeNull();
+    expect(wiki.querySelector('void-progress')!.hasAttribute('indeterminate')).toBe(true);
   });
 
   it('follow only what is under way, until it ends', async () => {
@@ -382,7 +382,7 @@ describe('an installation', () => {
     state = 'SUCCEEDED';
     await vi.advanceTimersByTimeAsync(3_100);
     expect(text()).toContain('Stop: succeeded');
-    expect(el.querySelector('void-progress[indeterminate]')).toBeNull();
+    expect(el.querySelector('void-progress')).toBeNull();
     const after = calls.length;
     await vi.advanceTimersByTimeAsync(10_000);
     expect(calls.length).toBe(after); // it isn't in a hurry any more
@@ -698,39 +698,6 @@ describe('the details of a revision', () => {
     const { components } = fixture('wiki-revisions').revisions[0];
     expect(JSON.parse(code)).toEqual({ components });
     expect(code).toBe(JSON.stringify(JSON.parse(code), null, 2));
-  });
-});
-
-describe('the bar of "<N> of <M> healthy"', () => {
-  /** The bars within that show a share, by what they say. */
-  const bars = (within: Element) =>
-    [...within.querySelectorAll('void-progress:not([indeterminate])')].map((b) => {
-      const { value, max } = b as unknown as { value: number; max: number };
-      return { label: b.getAttribute('aria-label'), color: b.getAttribute('color'), size: b.getAttribute('size'), value, max };
-    });
-  const oneOfTwo = ({ path }: Call) => {
-    if (path !== `${WIKI}/status`) return undefined;
-    const status = fixture('wiki-status');
-    return { ...status, components: [status.components[0], { ...status.components[1], health: 'COMPONENT_HEALTH_UNHEALTHY' }] };
-  };
-
-  it.each([
-    ['all', () => undefined, { label: '2 of 2 healthy', color: 'success', size: 'sm', value: 2, max: 2 }],
-    ['some', oneOfTwo, { label: '1 of 2 healthy', color: 'error', size: 'sm', value: 1, max: 2 }],
-    ['none', troubled, { label: '0 of 2 healthy', color: 'error', size: 'sm', value: 0, max: 2 }],
-  ])('is thin and as full as the share, when %s are healthy', async (_, answers, bar) => {
-    instead = answers;
-    await open();
-    expect(bars(card('Team wiki'))).toEqual([bar]);
-    unmount(el);
-    await open(WIKI);
-    expect(bars(part('Components'))).toEqual([bar]);
-    expect(part('Components').textContent).toContain(bar.label);
-  });
-
-  it('is left out where there are no components', async () => {
-    await open();
-    expect(bars(card('Company blog'))).toEqual([]);
   });
 });
 

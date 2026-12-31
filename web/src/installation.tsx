@@ -23,7 +23,7 @@ import { may, type Permission, type ProjectAccess } from './permissions';
 import { createQuery } from './query';
 import type { Tab } from './route';
 import { databaseOf, healthy, issues, major, type Issue } from './summary';
-import { ActionDialog, Bar, Button, isJSON, JSONText, Loading, MenuItem, More, Short, State, Table, Text, Trouble, type Color } from './ui';
+import { ActionDialog, Button, isJSON, JSONText, Loading, MenuItem, More, Short, State, Table, Text, Trouble, type Color } from './ui';
 
 /** How often to look while an operation is under way, and otherwise. */
 export const BUSY = 3_000;
@@ -514,48 +514,45 @@ function Components(props: { components: readonly ComponentStatus[] }) {
           </void-empty>
         }
       >
-        <void-stack gap="inside">
-          <Bar is={healthy(props.components)} />
-          <Each items={props.components}>
-            {(c) => (
-              <>
-                <strong>{c.name}</strong>
-                <void-description-list layout="grid" columns="4">
-                  <dl>
-                    <div>
-                      <dt>Health</dt>
-                      <dd>
-                        <State is={health(c.health)} />
-                      </dd>
-                    </div>
-                    <div>
-                      <dt>Restarts</dt>
-                      <dd>
-                        <Show when={c.restarts > 0} fallback="0">
-                          <State is={{ label: String(c.restarts), color: 'warning' }} />
-                        </Show>
-                      </dd>
-                    </div>
-                    <div>
-                      <dt>Secrets</dt>
-                      <dd>
-                        <Show when={c.secretsMissing} fallback="OK">
-                          <State is={{ label: 'Missing', color: 'error' }} />
-                        </Show>
-                      </dd>
-                    </div>
-                    <div>
-                      <dt>Revision</dt>
-                      <dd>
-                        <Short value={c.revisionId} />
-                      </dd>
-                    </div>
-                  </dl>
-                </void-description-list>
-              </>
-            )}
-          </Each>
-        </void-stack>
+        <Each items={props.components}>
+          {(c) => (
+            <>
+              <strong>{c.name}</strong>
+              <void-description-list layout="grid" columns="4">
+                <dl>
+                  <div>
+                    <dt>Health</dt>
+                    <dd>
+                      <State is={health(c.health)} />
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Restarts</dt>
+                    <dd>
+                      <Show when={c.restarts > 0} fallback="0">
+                        <State is={{ label: String(c.restarts), color: 'warning' }} />
+                      </Show>
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Secrets</dt>
+                    <dd>
+                      <Show when={c.secretsMissing} fallback="OK">
+                        <State is={{ label: 'Missing', color: 'error' }} />
+                      </Show>
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Revision</dt>
+                    <dd>
+                      <Short value={c.revisionId} />
+                    </dd>
+                  </div>
+                </dl>
+              </void-description-list>
+            </>
+          )}
+        </Each>
       </Show>
     </Part>
   );
