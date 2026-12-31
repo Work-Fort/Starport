@@ -1,17 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
-import type { Installation } from '@workfort/proto';
-import { createMemo, createSignal, Show } from 'solid-js';
-import type { APIError, Client } from './client';
+import { ComponentHealth, DatabaseState, IngressBindingState, type Installation, type InstallationStatus, type ManagedDatabase } from '@workfort/proto';
+import type { JSX } from '@solidjs/web';
+import { createMemo, createSignal, For, Show } from 'solid-js';
+import type { APIError, Client, Ref } from './client';
 import { on } from './events';
-import { database, lifecycle, UNKNOWN } from './format';
+import { binding, database, kind, lifecycle, UNKNOWN, visibility, type Color } from './format';
 import { Link } from './nav';
 import type { ProjectAccess } from './permissions';
 import { createQuery } from './query';
-import { Button, Choice, Loading, Notice, PAGE_SIZE, Pages, State, Table, Trouble } from './ui';
+import { createStatuses } from './statuses';
+import { count, databaseOf, healthy, major, MISSING_SECRETS, restarts, UNHEALTHY, type Counts } from './summary';
+import { Button, Choice, Loading, Notice, PAGE_SIZE, Pages, State, Trouble } from './ui';
 
 /** As many as are read. The service can't search, so the search is over these. */
 export const MOST = 1000;
 const AT_ONCE = 4;
+/** How many addresses a card has room for. */
+const HOSTS = 2;
 
 interface Found {
   items: Installation[];
@@ -76,8 +81,6 @@ export function Installations(props: { client: Client }) {
   const [uninstalled, setUninstalled] = createSignal(false);
   const [search, setSearch] = createSignal('');
   const [page, setPage] = createSignal(1);
-  // Counts the refreshes, so that the rows ask again too.
-  const [round, setRound] = createSignal(0);
   const { answer, reload } = createQuery(
     () => JSON.stringify([project(), uninstalled()]),
     (key, signal) => {
@@ -89,13 +92,15 @@ export function Installations(props: { client: Client }) {
   let known: ProjectAccess[] = [];
   const projects = createMemo(() => (known = answer().data?.projects ?? known));
   const found = createMemo(() => (answer().data?.items ?? []).filter((i) => matches(i, search())));
+  const statuses = createStatuses(props.client, () => answer().data?.items ?? []);
+  const counts = createMemo(() => (statuses.complete() ? count(found(), statuses.of) : undefined));
   const pages = () => Math.max(1, Math.ceil(found().length / PAGE_SIZE));
   const at = () => Math.min(page(), pages());
   const shown = createMemo(() => found().slice((at() - 1) * PAGE_SIZE, at() * PAGE_SIZE));
   const filtered = () => search() !== '' || project() !== '';
   const refresh = () => {
-    setRound((n) => n + 1);
     reload();
+    statuses.refresh();
   };
   return (
     <>
@@ -105,6 +110,9 @@ export function Installations(props: { client: Client }) {
           <Button onPress={refresh}>Refresh</Button>
         </void-actions>
       </void-page-head>
+      <Show when={(answer().data?.projects.length ?? 0) > 0}>
+        <Strip counts={counts()} />
+      </Show>
       <void-section>
         <void-toolbar label="Filters">
           <Choice
@@ -137,6 +145,9 @@ export function Installations(props: { client: Client }) {
           </void-field>
         </void-toolbar>
         <Trouble answer={answer()} reload={refresh} />
+        <Show when={!answer().error && statuses.error()}>
+          <Trouble answer={{ data: true, at: 0, error: statuses.error(), loading: false }} reload={refresh} />
+        </Show>
         <Show when={!answer().data && answer().loading}>
           <Loading />
         </Show>
@@ -160,23 +171,20 @@ export function Installations(props: { client: Client }) {
               </void-empty>
             }
           >
-            <Table
-              label="Installations"
-              items={shown()}
-              empty={filtered() ? 'No matching installations' : 'No installations yet'}
-              head={
-                <>
-                  <th data-stack="title">Name</th>
-                  <th>Project</th>
-                  <th>State</th>
-                  <th>Generation</th>
-                  <th>Operation</th>
-                  <th>Database</th>
-                </>
+            <Show
+              when={shown().length > 0}
+              fallback={
+                <void-empty bordered>
+                  <h3>{filtered() ? 'No matching installations' : 'No installations yet'}</h3>
+                </void-empty>
               }
             >
-              {(i: Installation) => <Row client={props.client} installation={i} round={round()} />}
-            </Table>
+              <void-card-grid style="--void-card-grid-min: 21rem">
+                <For each={shown()} keyed={(i: Installation) => i.installationId}>
+                  {(i) => <AppCard client={props.client} installation={i()} status={statuses.of(i())} />}
+                </For>
+              </void-card-grid>
+            </Show>
             <Pages label="Installations" total={pages()} page={at()} go={setPage} />
           </Show>
         </Show>
@@ -185,45 +193,158 @@ export function Installations(props: { client: Client }) {
   );
 }
 
-function Row(props: { client: Client; installation: Installation; round: number }) {
-  const i = () => props.installation;
-  // The list doesn't say what is under way. Only the rows in sight ask.
-  const { answer } = createQuery(
-    () => String(props.round),
-    async (_, signal) => (i().uninstalledAt ? undefined : props.client.status({ project: i().projectId, id: i().installationId }, signal)),
+/** How everything in the list is, at a glance. */
+function Strip(props: { counts: Counts | undefined }) {
+  const n = () => props.counts;
+  const failed = () => n()?.databasesFailed ?? 0;
+  const figure = (label: string, value: number | undefined, color: Color, caption?: JSX.Element) => (
+    <void-figure>
+      <span data-void-type="label">
+        <State is={{ label, color: value ? color : 'default' }} />
+      </span>
+      <span data-void-type="value">{value ?? UNKNOWN}</span>
+      {caption}
+    </void-figure>
   );
-  const status = () => answer().data;
   return (
-    <tr>
-      <td>
-        <void-row-text>
-          <span>
-            <Link to={{ view: 'installation', project: i().projectId, id: i().installationId, tab: 'overview' }}>{title(i())}</Link>
-          </span>
-          <span data-void-type="caption">{i().slug}</span>
-        </void-row-text>
-      </td>
-      <td>{i().projectId}</td>
-      <td>
-        <State is={lifecycle(status()?.lifecycleState ?? i().lifecycleState)} />
-      </td>
-      <td>
-        <void-badge size="sm" variant="outline">
-          {String(status()?.generation ?? i().generation)}
-        </void-badge>
-      </td>
-      <td>
-        <Show when={status()?.currentOperationId} fallback={UNKNOWN}>
-          <void-badge size="sm" color="info">
-            In progress
-          </void-badge>
+    <void-figures>
+      {figure('Running', n()?.running, 'success')}
+      {figure('Needs attention', n()?.attention, 'error')}
+      {figure('Deploying', n()?.deploying, 'info')}
+      {figure(
+        'Databases',
+        n()?.databases,
+        failed() ? 'error' : 'success',
+        <Show when={failed()}>
+          <Quiet>{`${n()!.databases - failed()} of ${n()!.databases} healthy`}</Quiet>
+        </Show>,
+      )}
+    </void-figures>
+  );
+}
+
+/** One app. The whole card is a link to it. */
+function AppCard(props: { client: Client; installation: Installation; status: InstallationStatus | undefined }) {
+  const i = () => props.installation;
+  const status = () => props.status;
+  const components = () => status()?.components ?? [];
+  const again = () => components().reduce((n, c) => n + c.restarts, 0);
+  const wrong = () => [
+    ...(components().some((c) => c.health === ComponentHealth.UNHEALTHY) ? [UNHEALTHY] : []),
+    ...(components().some((c) => c.secretsMissing) ? [MISSING_SECRETS] : []),
+    ...(again() > 0 ? [restarts(again())] : []),
+  ];
+  const routes = () => (status() ?? i()).ingress;
+  const db = () => databaseOf(i(), status());
+  return (
+    <void-card padding="sm">
+      <void-card-header>
+        <void-card-title role="heading" aria-level="2">
+          <Link to={{ view: 'installation', project: i().projectId, id: i().installationId, tab: 'overview' }}>{title(i())}</Link>
+        </void-card-title>
+        <State is={lifecycle((status() ?? i()).lifecycleState)} />
+        <void-card-description>
+          {i().slug} · {i().projectId}
+        </void-card-description>
+      </void-card-header>
+      <void-card-body>
+        <void-stack gap="inside">
+          <void-description-list style="--void-description-list-rule-edge: none">
+            <dl>
+              <div>
+                <dt>Routing</dt>
+                <dd>
+                  <Show when={routes().length > 0} fallback={<Quiet>No routes</Quiet>}>
+                    <void-stack gap="tight">
+                      <For each={routes().slice(0, HOSTS)}>
+                        {(b) => (
+                          <void-cluster justify="end">
+                            <span>{b.host || UNKNOWN}</span>
+                            <void-badge size="sm" variant="outline">
+                              {visibility(b.visibility)}
+                            </void-badge>
+                            <Show when={b.state !== IngressBindingState.BOUND}>
+                              <State is={binding(b.state)} />
+                            </Show>
+                          </void-cluster>
+                        )}
+                      </For>
+                      <Show when={routes().length > HOSTS}>
+                        <Quiet>+{routes().length - HOSTS}</Quiet>
+                      </Show>
+                    </void-stack>
+                  </Show>
+                </dd>
+              </div>
+              <div>
+                <dt>Components</dt>
+                <dd>
+                  <Show when={status()} fallback={UNKNOWN}>
+                    <Show when={components().length > 0} fallback={<Quiet>No components</Quiet>}>
+                      <void-stack gap="tight">
+                        <void-cluster justify="end">
+                          <State is={healthy(components())} />
+                        </void-cluster>
+                        <Show when={wrong().length > 0}>
+                          <void-cluster justify="end">
+                            <For each={wrong()}>{(is) => <State is={is} />}</For>
+                          </void-cluster>
+                        </Show>
+                      </void-stack>
+                    </Show>
+                  </Show>
+                </dd>
+              </div>
+              <div>
+                <dt>Database</dt>
+                <dd>
+                  <Show when={db()} fallback={<Quiet>No database</Quiet>}>
+                    <Postgres db={db()!} />
+                  </Show>
+                </dd>
+              </div>
+            </dl>
+          </void-description-list>
+          <Show when={status()?.currentOperationId}>
+            <UnderWay client={props.client} at={{ project: i().projectId, id: i().installationId }} operation={status()!.currentOperationId} />
+          </Show>
+        </void-stack>
+      </void-card-body>
+    </void-card>
+  );
+}
+
+function Quiet(props: { children: JSX.Element }) {
+  return <span data-void-type="caption">{props.children}</span>;
+}
+
+function Postgres(props: { db: ManagedDatabase }) {
+  const is = () => database(props.db.state);
+  return (
+    <void-cluster justify="end" gap="inside">
+      <State is={{ label: `PostgreSQL ${major(props.db)} · ${props.db.storageGib} GiB`, color: is().color }} />
+      <Show when={props.db.state !== DatabaseState.RUNNING}>
+        <span>{is().label}</span>
+      </Show>
+    </void-cluster>
+  );
+}
+
+/** The operation of a card, by its name once that is known. */
+function UnderWay(props: { client: Client; at: Ref; operation: string }) {
+  const { answer } = createQuery(
+    () => props.operation,
+    (id, signal) => props.client.operation(props.at, id, signal),
+  );
+  return (
+    <void-stack gap="tight">
+      <void-cluster justify="between">
+        <State is={{ label: 'In progress', color: 'info' }} />
+        <Show when={answer().data}>
+          <Quiet>{kind(answer().data!.kind)}</Quiet>
         </Show>
-      </td>
-      <td>
-        <Show when={status()?.database ?? i().managedDatabase} fallback={UNKNOWN}>
-          <State is={database((status()?.database ?? i().managedDatabase)!.state)} />
-        </Show>
-      </td>
-    </tr>
+      </void-cluster>
+      <void-progress indeterminate size="sm" color="info" aria-label="In progress" />
+    </void-stack>
   );
 }

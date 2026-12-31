@@ -45,6 +45,32 @@ const choose = (name: string) => {
   if (!found) throw new Error(`no menu item ${name} in ${text()}`);
   return send(found, 'void-select', { value: '' });
 };
+const cards = () => [...el.querySelectorAll('void-card-grid > void-card')];
+const card = (name: string) => cards().find((c) => c.querySelector('a')!.textContent === name)!;
+/** The pairs of the description lists within, by their labels. */
+const facts = (within: Element) => Object.fromEntries([...within.querySelectorAll('dl > div')].map((d) => [d.querySelector('dt')!.textContent, d.querySelector('dd')!.textContent!.replace(/\s+/g, ' ').trim()]));
+const strip = () => Object.fromEntries([...el.querySelectorAll('void-figure')].map((f) => [f.querySelector('[data-void-type=label]')!.textContent, f.querySelector('[data-void-type=value]')!.textContent]));
+/** A card of the overview. */
+const part = (title: string) => [...el.querySelectorAll('void-card')].find((c) => c.querySelector('void-card-title')!.textContent!.trim() === title)!;
+/** The wiki in trouble, in the middle of a rollout. */
+const degraded = () => {
+  const status = fixture('wiki-status');
+  return {
+    ...status,
+    generation: '7',
+    observed_generation: '6',
+    lifecycle_state: 'INSTALLATION_LIFECYCLE_STATE_FAILED',
+    current_operation_id: 'spo_9',
+    components: [
+      { ...status.components[0], health: 'COMPONENT_HEALTH_STOPPED', secrets_missing: true },
+      { ...status.components[1], health: 'COMPONENT_HEALTH_UNHEALTHY', restarts: 14 },
+    ],
+    ingress: [{ ...status.ingress[0], protected_hop_verified: false }],
+    pins: [{ ...status.pins[0], state: 'IMAGE_PIN_STATE_DRIFTED' }],
+  };
+};
+const rollout = { operation_id: 'spo_9', kind: 'OPERATION_KIND_ROLLOUT', state: 'OPERATION_STATE_RUNNING', created_at: '2026-12-21T12:00:00Z' };
+const troubled = ({ path }: Call) => (path === `${WIKI}/status` ? degraded() : path === `${WIKI}/operations/spo_9` ? rollout : undefined);
 const submit = () => send(dialog()!.querySelector('form')!, 'submit');
 const type = (value: string, within: Element = dialog()!) => send(within.querySelector('void-input')!, 'void-input', { value });
 const go = (tab: string) => send(el.querySelector('void-tabs')!, 'void-change', { value: tab });
@@ -103,7 +129,7 @@ describe('the module', () => {
 
   it('keeps the address, and follows it', async () => {
     await open();
-    el.querySelector<HTMLElement>('tbody a')!.click();
+    el.querySelector<HTMLElement>('void-card-title a')!.click();
     await settle();
     expect(window.location.pathname).toMatch(/^\/forts\/home\/starport\/projects\/prj_(docs|web)\/installations\//);
     window.history.pushState(null, '', `/forts/home/starport${WIKI}?tab=jobs`);
@@ -124,7 +150,7 @@ describe('the module', () => {
 describe('the installations', () => {
   it('are those of all projects', async () => {
     await open();
-    const rows = [...el.querySelectorAll('tbody tr')].map((r) => r.textContent);
+    const rows = cards().map((r) => r.textContent);
     expect(rows).toHaveLength(2);
     expect(rows[0]).toContain('Company blog');
     expect(rows[0]).toContain('Stopped');
@@ -135,7 +161,7 @@ describe('the installations', () => {
   it('can be searched, and narrowed down to a project', async () => {
     await open();
     await type('wiki', el);
-    expect(el.querySelectorAll('tbody tr')).toHaveLength(1);
+    expect(cards()).toHaveLength(1);
     await type('nothing like it', el);
     expect(text()).toContain('No matching installations');
     await type('', el);
@@ -143,7 +169,7 @@ describe('the installations', () => {
     select.value = 'prj_web';
     select.dispatchEvent(new Event('change', { bubbles: true }));
     await settle();
-    expect(el.querySelectorAll('tbody tr')).toHaveLength(1);
+    expect(cards()).toHaveLength(1);
     expect([...select.options].map((o) => o.value)).toEqual(['', 'prj_docs', 'prj_web']);
     await send(el.querySelector('void-switch')!, 'void-change', { checked: true });
     expect(calls.some((c) => c.path.startsWith('/projects/prj_web/') && c.path.includes('include_uninstalled=true'))).toBe(true);
@@ -153,6 +179,58 @@ describe('the installations', () => {
     instead = ({ path }) => (path.endsWith('spi_wiki01/status') ? { ...fixture('wiki-status'), current_operation_id: 'spo_9' } : undefined);
     await open();
     expect(text()).toContain('In progress');
+  });
+
+  it('are counted in the summary strip', async () => {
+    await open();
+    expect(strip()).toEqual({ Running: '1', 'Needs attention': '0', Deploying: '0', Databases: '1' });
+    unmount(el);
+    instead = troubled;
+    await open();
+    expect(strip()).toEqual({ Running: '0', 'Needs attention': '1', Deploying: '1', Databases: '1' });
+    await type('blog', el);
+    expect(cards()).toHaveLength(1);
+    expect(strip()).toEqual({ Running: '0', 'Needs attention': '0', Deploying: '0', Databases: '0' });
+  });
+
+  it('say on their cards where they are and how, without generations', async () => {
+    await open();
+    expect(facts(card('Team wiki'))).toEqual({ Routing: 'wiki.example.comPrivate', Components: '2 of 2 healthy1 restart', Database: 'PostgreSQL 17 · 20 GiB' });
+    expect(facts(card('Company blog'))).toEqual({ Routing: 'No routes', Components: 'No components', Database: 'No database' });
+    expect(text()).not.toContain('Generation');
+    expect(el.querySelector('void-progress')).toBeNull();
+    unmount(el);
+    instead = troubled;
+    await open();
+    const wiki = card('Team wiki');
+    expect(facts(wiki).Components).toBe('0 of 2 healthyUnhealthyMissing secrets14 restarts');
+    expect(wiki.textContent).toContain('In progressRollout');
+    expect(wiki.querySelector('void-progress')!.hasAttribute('indeterminate')).toBe(true);
+  });
+
+  it('follow only what is under way, until it ends', async () => {
+    let busy = true;
+    instead = (call) => (busy ? troubled(call) : undefined);
+    await open();
+    const before = calls.length;
+    busy = false;
+    await vi.advanceTimersByTimeAsync(5_100);
+    expect(calls.slice(before).map((c) => c.path)).toEqual([`${WIKI}/status`]);
+    expect(text()).not.toContain('In progress');
+    expect(strip().Deploying).toBe('0');
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(calls.length).toBe(before + 1);
+  });
+
+  it('say when a status is missing', async () => {
+    instead = ({ path }) => (path === `${WIKI}/status` ? [503, {}] : undefined);
+    await open();
+    expect(text()).toContain('Starport is unreachable');
+    expect(card('Team wiki').textContent).toContain('Running');
+    instead = () => undefined;
+    await press('Try again');
+    expect(text()).not.toContain('Starport is unreachable');
+    expect(facts(card('Team wiki')).Components).toContain('2 of 2 healthy');
   });
 
   it('say why there are none', async () => {
@@ -187,6 +265,55 @@ describe('an installation', () => {
     await go('database');
     for (const want of ['20 GiB', 'drv_wiki_data_1', 'drv_wiki_data_2', 'v2', '700 MiB']) expect(text()).toContain(want);
     expect(text()).toMatch(/Last verified restore.*Dec 18, 2026/);
+  });
+
+  it('has cards for routing, components and the database, and keeps the rest closed', async () => {
+    await open(WIKI);
+    expect(facts(part('Routing'))).toMatchObject({ Visibility: 'Private', Target: 'web:http' });
+    expect(facts(part('Components'))).toMatchObject({ Health: 'Healthy', Secrets: 'OK' });
+    expect(facts(part('Database'))).toMatchObject({ Version: 'PostgreSQL 17', Storage: '20 GiB' });
+    const details = el.querySelector('void-collapsible')!;
+    expect(details.hasAttribute('open')).toBe(false);
+    expect(details.querySelector('void-collapsible-trigger')!.textContent).toBe('Technical details');
+    const closed = details.querySelector('void-collapsible-content')!;
+    for (const only of ['Image pins', 'Generation (observed / desired)', 'sha256:']) {
+      expect(closed.textContent).toContain(only);
+      expect(text().split(only).length, only).toBe(closed.textContent!.split(only).length);
+    }
+    await press('Manage database');
+    expect(window.location.search).toBe('?tab=database');
+  });
+
+  it('shows the desired state only when it differs', async () => {
+    await open(WIKI);
+    expect(facts(el.querySelector('void-page-head')!)).toMatchObject({ State: 'Running', 'Active revision': 'spr_wiki0002' });
+    expect(text()).not.toContain('Desired state');
+    expect(text()).not.toContain('Needs attention');
+    unmount(el);
+    instead = troubled;
+    await open(WIKI);
+    expect(facts(el.querySelector('void-page-head')!)).toMatchObject({ State: 'Failed', 'Desired state': 'Running' });
+  });
+
+  it('says what needs attention', async () => {
+    instead = troubled;
+    await open(WIKI);
+    const alert = [...el.querySelectorAll('void-alert')].find((a) => a.querySelector('void-alert-title')!.textContent === 'Needs attention')!;
+    expect([...alert.querySelectorAll('void-stack > span')].map((s) => s.textContent)).toEqual([
+      'State: Failed',
+      'web: Missing secrets',
+      'worker: Unhealthy',
+      'wiki.example.com, Upstream TLS: Not verified',
+      'web: Drifted',
+    ]);
+    expect(text()).toContain('Rollout: running');
+  });
+
+  it('may have no routes, components or database', async () => {
+    await open('/projects/prj_web/installations/spi_blog01');
+    expect(text()).toContain('No routes configured');
+    expect(text()).toContain('No components');
+    expect(part('Database')).toBeUndefined();
   });
 
   it('offers only what the caller may do', async () => {
@@ -333,7 +460,7 @@ describe('the layout', () => {
   /** What people can operate in a row. A closed menu counts as its button. */
   const inline = (row: Element) =>
     [...row.querySelectorAll('void-button, void-switch, void-input, void-select, void-dropdown-menu-item, a')].filter((c) => !c.closest('void-dropdown-menu-content'));
-  const ROWS = 'void-actions, void-toolbar, void-page-head, void-section-head, void-dialog-actions, void-alert-actions, tbody tr';
+  const ROWS = 'void-actions, void-toolbar, void-page-head, void-section-head, void-dialog-actions, void-alert-actions, void-card, tbody tr';
 
   it('never puts more than 4 controls in a row', async () => {
     as('starport:admin');
@@ -346,7 +473,7 @@ describe('the layout', () => {
       }
       unmount(el);
     }
-    expect([...seen]).toEqual(expect.arrayContaining(['void-actions', 'void-toolbar', 'void-page-head', 'void-section-head', 'tr']));
+    expect([...seen]).toEqual(expect.arrayContaining(['void-actions', 'void-toolbar', 'void-page-head', 'void-section-head', 'void-card', 'tr']));
   });
 
   it('keeps the filters to a project, a search and a switch', async () => {
