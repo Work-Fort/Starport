@@ -37,17 +37,24 @@ export function Button(props: {
   );
 }
 
+/** Three dots, on a button for more. */
+export function Dots() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <circle cx="5" cy="12" r="2" />
+      <circle cx="12" cy="12" r="2" />
+      <circle cx="19" cy="12" r="2" />
+    </svg>
+  );
+}
+
 /** The menu at the end of a row of actions, for those that don't need a button of their own. */
 export function More(props: { children: JSX.Element }) {
   return (
     <void-dropdown-menu align="end">
       <void-dropdown-menu-trigger>
         <void-button variant="ghost" aria-label="More actions">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-            <circle cx="5" cy="12" r="2" />
-            <circle cx="12" cy="12" r="2" />
-            <circle cx="19" cy="12" r="2" />
-          </svg>
+          <Dots />
         </void-button>
       </void-dropdown-menu-trigger>
       <void-dropdown-menu-content>{props.children}</void-dropdown-menu-content>
@@ -186,10 +193,35 @@ export function problem(err: unknown): string {
   }
 }
 
-export function Notice(props: { color: Color; title: string; children?: JSX.Element }) {
+/** Something small with the text that belongs to it at its side, however long that is. */
+export function Beside(props: { what: JSX.Element; children: JSX.Element }) {
+  return (
+    <void-row style="--void-rows-rule: none; --void-rows-rule-edge: none; --void-rows-padding: 0; --void-rows-surface-hover: transparent; --void-rows-surface-active: transparent; --void-measure: none">
+      {props.what}
+      <void-row-text>{props.children}</void-row-text>
+    </void-row>
+  );
+}
+
+/** The triangle in front of what stops somebody. */
+export function Warning() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M12 3 2 20.5h20z" />
+      <path d="M12 10v4.5" />
+      <path d="M12 17.5h.01" />
+    </svg>
+  );
+}
+
+export function Notice(props: { color: Color; title: string; icon?: JSX.Element; children?: JSX.Element }) {
   return (
     <void-alert color={props.color}>
-      <void-alert-title>{props.title}</void-alert-title>
+      <void-alert-title>
+        <Show when={props.icon} fallback={props.title}>
+          <Beside what={props.icon}>{props.title}</Beside>
+        </Show>
+      </void-alert-title>
       <void-alert-description>{props.children}</void-alert-description>
     </void-alert>
   );
@@ -278,7 +310,7 @@ export function ActionDialog(props: {
   children: JSX.Element;
 }) {
   const [busy, setBusy] = createSignal(false);
-  const [error, setError] = createSignal<{ title: string; lines: string[] } | undefined>(undefined);
+  const [error, setError] = createSignal<{ title: string; lines: string[]; blocked?: boolean } | undefined>(undefined);
   let running = false;
   let gone = false;
   onCleanup(() => {
@@ -294,7 +326,7 @@ export function ActionDialog(props: {
       await props.run();
       if (!gone) props.onClose();
     } catch (err) {
-      if (!gone) setError(err instanceof Blocked ? { title: err.title, lines: err.problems } : { title: "That didn't work", lines: [problem(err)] });
+      if (!gone) setError(err instanceof Blocked ? { title: err.title, lines: err.problems, blocked: true } : { title: "That didn't work", lines: [problem(err)] });
     } finally {
       running = false;
       if (!gone) setBusy(false);
@@ -313,7 +345,7 @@ export function ActionDialog(props: {
             <Show when={error()}>
               {/* In a long dialog it is out of sight, below what is being looked at. */}
               <div ref={(el) => requestAnimationFrame(() => el.scrollIntoView?.({ block: 'nearest' }))}>
-                <Notice color="error" title={error()!.title}>
+                <Notice color="error" title={error()!.title} icon={error()!.blocked ? <Warning /> : undefined}>
                   <Lines items={error()!.lines} />
                 </Notice>
               </div>
@@ -321,7 +353,7 @@ export function ActionDialog(props: {
           </void-stack>
         </void-dialog-body>
         <void-dialog-actions>
-          <Button variant={props.safe ? 'filled' : 'ghost'} autofocus={props.safe} onPress={() => props.onClose()}>
+          <Button variant={props.safe ? 'filled' : 'outline'} autofocus={props.safe} onPress={() => props.onClose()}>
             {props.cancel ?? 'Cancel'}
           </Button>
           <void-button

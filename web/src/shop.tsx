@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // The apps of the catalogs that the Fort approves, and how to install one.
-import { CreateInstallationRequestSchema, InstallationDesiredState, OperationState, toWireJson, type CatalogEnvVar, type InstallationStatus, type Operation } from '@workfort/proto';
+import { CreateInstallationRequestSchema, InstallationDesiredState, OperationState, toWireJson, type CatalogApp, type CatalogEnvVar, type InstallationStatus, type Operation } from '@workfort/proto';
 import type { JSX } from '@solidjs/web';
 import { createMemo, createSignal, For, Match, Show, Switch, untrack } from 'solid-js';
 import {
+  edition,
   fits,
+  initials,
   isSecret,
   label,
   needsSecret,
@@ -16,6 +18,8 @@ import {
   plan,
   platforms,
   readCatalogs,
+  tags,
+  website,
   type App,
   type Inputs,
   type Outcome,
@@ -23,15 +27,18 @@ import {
 } from './catalog';
 import { APIError, createKeys, type Client, type Ref } from './client';
 import { on } from './events';
-import { bytes, lifecycle, operation, UNKNOWN } from './format';
+import { bytes, lifecycle, operation } from './format';
 import { BUSY } from './installation';
 import { Link } from './nav';
 import { mayCreate } from './permissions';
 import { createQuery } from './query';
 import type { AppRef } from './route';
-import { ActionDialog, Blocked, Button, Choice, JSONDetails, Lines, Loading, Notice, PAGE_SIZE, Pages, Short, Table, Text, Trouble } from './ui';
+import { ActionDialog, Beside, Blocked, Button, Choice, Dots, JSONDetails, Lines, Loading, Notice, PAGE_SIZE, Pages, Short, Table, Text, Trouble, Warning } from './ui';
 
+const REPOSITORY = "Factory repository ID where Starport will store this app's image (for example, img_...).";
 const BLOCKED = "Can't install this app yet";
+/** For what the catalog leaves out. */
+const NONE = 'None';
 
 /** All catalogs, or one app. It is one view, so that the way back has the search still. */
 export function CatalogView(props: { client: Client; of: AppRef | undefined }) {
@@ -40,13 +47,17 @@ export function CatalogView(props: { client: Client; of: AppRef | undefined }) {
     (_, signal) => readCatalogs(props.client, signal),
   );
   const [search, setSearch] = createSignal('');
+  const [category, setCategory] = createSignal('');
   const [page, setPage] = createSignal(1);
   const data = () => answer().data;
   const one = createMemo(() => {
     const of = props.of;
     return of && data()?.apps.find((a) => a.source.id === of.catalog && a.entry.id === of.app);
   });
-  const found = createMemo(() => (data()?.apps ?? []).filter((a) => fits(a, search())));
+  const categories = createMemo(() => [...new Set((data()?.apps ?? []).map((a) => a.entry.category))].filter(Boolean).sort());
+  /** The chosen category, as long as there is an app in it. */
+  const only = () => (categories().includes(category()) ? category() : '');
+  const found = createMemo(() => (data()?.apps ?? []).filter((a) => fits(a, search()) && (!only() || a.entry.category === only())));
   const pages = () => Math.max(1, Math.ceil(found().length / PAGE_SIZE));
   const at = () => Math.min(page(), pages());
   const shown = createMemo(() => found().slice((at() - 1) * PAGE_SIZE, at() * PAGE_SIZE));
@@ -94,18 +105,37 @@ export function CatalogView(props: { client: Client; of: AppRef | undefined }) {
           </void-page-head>
           <void-section gap="stack">
             <void-toolbar label="Filters">
-              <void-field label="Search apps">
-                <void-input
-                  type="search"
-                  autocomplete="off"
-                  placeholder="Search apps"
-                  prop:value={search()}
-                  ref={on<{ value: string }>('void-input', (d) => {
+              <void-input
+                type="search"
+                autocomplete="off"
+                placeholder="Search apps"
+                aria-label="Search apps"
+                style="max-width: none"
+                prop:value={search()}
+                ref={on<{ value: string }>('void-input', (d) => {
+                  setPage(1);
+                  setSearch(d.value.trim());
+                })}
+              />
+              <void-select aria-label="Category">
+                <select
+                  onChange={(e: Event) => {
                     setPage(1);
-                    setSearch(d.value.trim());
-                  })}
-                />
-              </void-field>
+                    setCategory((e.currentTarget as HTMLSelectElement).value);
+                  }}
+                >
+                  <option value="" selected={!only()}>
+                    All categories
+                  </option>
+                  <For each={categories()}>
+                    {(c) => (
+                      <option value={c} selected={c === only()}>
+                        {c}
+                      </option>
+                    )}
+                  </For>
+                </select>
+              </void-select>
             </void-toolbar>
             {about()}
             <Show when={data()}>
@@ -118,7 +148,7 @@ export function CatalogView(props: { client: Client; of: AppRef | undefined }) {
                 }
               >
                 <void-card-grid style="--void-card-grid-min: 21rem">
-                  <For each={shown()}>{(app) => <AppCard app={app} from={data()!.sources.length > 1} />}</For>
+                  <For each={shown()}>{(app) => <AppCard app={app} />}</For>
                 </void-card-grid>
               </Show>
               <Pages label="Apps" total={pages()} page={at()} go={setPage} />
@@ -148,25 +178,54 @@ export function CatalogView(props: { client: Client; of: AppRef | undefined }) {
   );
 }
 
-/** One app. The whole card is a link to it. */
-function AppCard(props: { app: App; from: boolean }) {
+const Icon = (props: { entry: CatalogApp }) => <void-avatar size="lg" src={website(props.entry.iconUrl)} initials={initials(props.entry)} aria-hidden="true" />;
+
+/** How many tags a card has room for. */
+const FEW = 2;
+
+function Tags(props: { of: readonly string[] }) {
+  return <For each={props.of}>{(t) => <void-badge variant="outline">{t}</void-badge>}</For>;
+}
+
+/** One app. Its icon, name and tagline are a link to it. */
+function AppCard(props: { app: App }) {
   const e = () => props.app.entry;
   return (
-    <void-card padding="sm">
-      <void-card-header>
-        <void-card-title role="heading" aria-level="2">
-          <Link to={{ view: 'catalog', of: { catalog: props.app.source.id, app: e().id } }}>{label(e())}</Link>
-        </void-card-title>
-        <void-card-description>
-          {[e().version, e().category, ...(props.from ? [props.app.source.name] : [])].filter(Boolean).join(' · ')}
-        </void-card-description>
-      </void-card-header>
-      <void-card-body>{e().tagline}</void-card-body>
+    <void-card>
+      <void-card-body>
+        <void-stack>
+          <Beside what={<Icon entry={e()} />}>
+            <span role="heading" aria-level="2" data-void-type="heading">
+              <Link to={{ view: 'catalog', of: { catalog: props.app.source.id, app: e().id } }}>{label(e())}</Link>
+            </span>
+            <span data-void-type="caption">{e().tagline || e().description}</span>
+          </Beside>
+          <span data-void-type="caption">{edition(e())}</span>
+          <void-cluster>
+            <Tags of={tags(e()).slice(0, FEW)} />
+            <Show when={tags(e()).length > FEW}>
+              <void-popover>
+                <void-popover-trigger>
+                  <void-button size="sm" aria-label={`All tags of ${label(e())}`}>
+                    <Dots />
+                  </void-button>
+                </void-popover-trigger>
+                <void-popover-content>
+                  <void-cluster>
+                    <Tags of={tags(e())} />
+                  </void-cluster>
+                </void-popover-content>
+              </void-popover>
+            </Show>
+          </void-cluster>
+        </void-stack>
+      </void-card-body>
     </void-card>
   );
 }
 
-function AppHead(props: { name: string; tagline?: string; children?: JSX.Element }) {
+function AppHead(props: { name: string; entry?: CatalogApp; children?: JSX.Element }) {
+  const title = () => <h1 data-void-type="title">{props.name}</h1>;
   return (
     <void-page-head>
       <void-breadcrumbs>
@@ -180,9 +239,13 @@ function AppHead(props: { name: string; tagline?: string; children?: JSX.Element
           <void-breadcrumbs-item aria-current="page">{props.name}</void-breadcrumbs-item>
         </void-breadcrumbs-list>
       </void-breadcrumbs>
-      <h1>{props.name}</h1>
-      <Show when={props.tagline}>
-        <p>{props.tagline}</p>
+      <Show when={props.entry} fallback={title()}>
+        <Beside what={<Icon entry={props.entry!} />}>
+          {title()}
+          <Show when={props.entry!.tagline}>
+            <p data-void-type="lede">{props.entry!.tagline}</p>
+          </Show>
+        </Beside>
       </Show>
       {props.children}
     </void-page-head>
@@ -209,18 +272,36 @@ function AppPage(props: { client: Client; app: App; about: JSX.Element }) {
   const [asking, setAsking] = createSignal(false);
   const [accepted, setAccepted] = createSignal<Accepted | undefined>(undefined);
   const against = obstacles(e);
-  const facts = [
+  const made = website(e.author?.url);
+  const links = [
+    { name: 'Code', to: website(e.repoUrl) },
+    { name: 'Documentation', to: website(e.docsUrl) },
+  ].filter((l) => l.to);
+  const facts: { name: string; value: JSX.Element }[] = [
+    { name: 'Source', value: app.source.name || app.source.url },
     { name: 'Version', value: e.version },
-    { name: 'Category', value: e.category },
-    { name: 'Author', value: e.author?.name },
+    { name: 'Made by', value: e.author?.name && (made ? <Outside to={made}>{e.author.name}</Outside> : e.author.name) },
     { name: 'License', value: e.license },
-    { name: 'Catalog', value: app.source.name || app.source.url },
-    { name: 'Source', value: website(e.repoUrl), link: true },
-    { name: 'Docs', value: website(e.docsUrl), link: true },
+    {
+      name: 'Links',
+      value: links.length > 0 && (
+        <void-cluster justify="end">
+          <For each={links}>{(l) => <Outside to={l.to!}>{l.name}</Outside>}</For>
+        </void-cluster>
+      ),
+    },
+    {
+      name: 'Tags',
+      value: tags(e).length > 0 && (
+        <void-cluster justify="end">
+          <Tags of={tags(e)} />
+        </void-cluster>
+      ),
+    },
   ].filter((f) => f.value);
   return (
     <>
-      <AppHead name={label(e)} tagline={e.tagline}>
+      <AppHead name={label(e)} entry={e}>
         <void-actions>
           <Show when={writable().length > 0}>
             <Button variant="filled" disabled={against.length > 0} onPress={() => setAsking(true)}>
@@ -235,98 +316,109 @@ function AppPage(props: { client: Client; app: App; about: JSX.Element }) {
           {(a: Accepted) => <Following client={props.client} accepted={a} />}
         </Show>
         <Show when={against.length > 0}>
-          <Notice color="warning" title={BLOCKED}>
+          <Notice color="warning" title={BLOCKED} icon={<Warning />}>
             <Lines items={against} />
           </Notice>
         </Show>
-        <Show when={e.description && e.description !== e.tagline}>
-          <void-prose>
-            <p>{e.description}</p>
-          </void-prose>
-        </Show>
-        <void-description-list layout="grid" columns="4">
-          <dl>
-            <For each={facts}>
-              {(f) => (
-                <div>
-                  <dt>{f.name}</dt>
-                  <dd>{f.link ? <Outside to={f.value!} /> : f.value}</dd>
-                </div>
+        <void-split ratio="2:1">
+          <void-stack gap="group">
+            <Show when={e.description}>
+              <void-section>
+                <void-section-head>
+                  <h2>About</h2>
+                </void-section-head>
+                <void-prose>
+                  <p>{e.description}</p>
+                </void-prose>
+              </void-section>
+            </Show>
+            <Part
+              title="Images"
+              items={e.releaseArtifacts?.platforms}
+              head={
+                <>
+                  <th>Platform</th>
+                  <th>Size</th>
+                  <th>Digest</th>
+                </>
+              }
+            >
+              {(p) => (
+                <tr>
+                  <td>{p.platform}</td>
+                  <td>{bytes(p.totalSizeBytes)}</td>
+                  <td>{p.platformManifestDigest ? <Short value={p.platformManifestDigest} /> : NONE}</td>
+                </tr>
               )}
-            </For>
-          </dl>
-        </void-description-list>
-        <Part
-          title="Images"
-          items={e.releaseArtifacts?.platforms}
-          head={
-            <>
-              <th>Platform</th>
-              <th>Size</th>
-              <th>Digest</th>
-            </>
-          }
-        >
-          {(p) => (
-            <tr>
-              <td>{p.platform}</td>
-              <td>{bytes(p.totalSizeBytes)}</td>
-              <td>
-                <Short value={p.platformManifestDigest} />
-              </td>
-            </tr>
-          )}
-        </Part>
-        <Part
-          title="Variables"
-          items={e.container?.env}
-          head={
-            <>
-              <th>Name</th>
-              <th>Needed</th>
-              <th>Secret</th>
-              <th>Default</th>
-              <th>About</th>
-            </>
-          }
-        >
-          {(v) => (
-            <tr>
-              <td>
-                <code>{v.name}</code>
-              </td>
-              <td>{yes(isSecret(v) ? needsSecret(v) : (v.required ?? false))}</td>
-              <td>{yes(isSecret(v))}</td>
-              <td>{v.default || UNKNOWN}</td>
-              <td>{v.description || UNKNOWN}</td>
-            </tr>
-          )}
-        </Part>
-        <Part
-          title="Volumes"
-          items={e.container?.volumes}
-          head={
-            <>
-              <th>Name</th>
-              <th>Path</th>
-              <th>Kind</th>
-              <th>Needed</th>
-              <th>About</th>
-            </>
-          }
-        >
-          {(v) => (
-            <tr>
-              <td>{v.name}</td>
-              <td>
-                <code>{v.mountPath}</code>
-              </td>
-              <td>{v.kind}</td>
-              <td>{yes(!optional(v))}</td>
-              <td>{v.description || UNKNOWN}</td>
-            </tr>
-          )}
-        </Part>
+            </Part>
+            <Part
+              title="Variables"
+              items={e.container?.env}
+              head={
+                <>
+                  <th>Name</th>
+                  <th>Needed</th>
+                  <th>Secret</th>
+                  <th>Default</th>
+                  <th>About</th>
+                </>
+              }
+            >
+              {(v) => (
+                <tr>
+                  <td>
+                    <code>{v.name}</code>
+                  </td>
+                  <td>{yes(isSecret(v) ? needsSecret(v) : (v.required ?? false))}</td>
+                  <td>{yes(isSecret(v))}</td>
+                  <td>{v.default || NONE}</td>
+                  <td>{v.description || NONE}</td>
+                </tr>
+              )}
+            </Part>
+            <Part
+              title="Volumes"
+              items={e.container?.volumes}
+              head={
+                <>
+                  <th>Name</th>
+                  <th>Path</th>
+                  <th>Kind</th>
+                  <th>Needed</th>
+                  <th>About</th>
+                </>
+              }
+            >
+              {(v) => (
+                <tr>
+                  <td>{v.name}</td>
+                  <td>
+                    <code>{v.mountPath}</code>
+                  </td>
+                  <td>{v.kind}</td>
+                  <td>{yes(!optional(v))}</td>
+                  <td>{v.description || NONE}</td>
+                </tr>
+              )}
+            </Part>
+          </void-stack>
+          <void-card>
+            <void-card-body>
+              <void-description-list style="--void-description-list-rule: none; --void-description-list-rule-edge: none">
+                <dl>
+                  <For each={facts}>
+                    {(f) => (
+                      <div>
+                        <dt>{f.name}</dt>
+                        <dd>{f.value}</dd>
+                      </div>
+                    )}
+                  </For>
+                </dl>
+              </void-description-list>
+            </void-card-body>
+          </void-card>
+        </void-split>
       </void-stack>
       <Show when={asking()}>
         <InstallDialog client={props.client} app={app} projects={writable()} accepted={setAccepted} onClose={() => setAsking(false)} />
@@ -351,13 +443,10 @@ function Part<T>(props: { title: string; items: readonly T[] | undefined; head: 
   );
 }
 
-/** An address that a catalog gives, if it is one of a website. */
-const website = (address: string | undefined) => (/^https?:\/\//i.test(address ?? '') ? address : undefined);
-
-function Outside(props: { to: string }) {
+function Outside(props: { to: string; children: JSX.Element }) {
   return (
     <a href={props.to} target="_blank" rel="noopener noreferrer">
-      {props.to.replace(/^https?:\/\//i, '')}
+      {props.children}
     </a>
   );
 }
@@ -388,13 +477,12 @@ function Following(props: { client: Client; accepted: Accepted }) {
       <Trouble answer={answer()} reload={reload} />
       <Switch
         fallback={
-          <Notice color="info" title="Installation started. Waiting for components to become ready.">
+          <Notice color="info" title="Installation started. Waiting for components to become ready." icon={<void-spinner size="sm" aria-hidden="true" />}>
             <void-stack gap="tight">
               {link()}
               <Show when={why()}>
                 <span>{why()}</span>
               </Show>
-              <void-progress indeterminate size="sm" color="info" aria-label="In progress" />
             </void-stack>
           </Notice>
         }
@@ -417,6 +505,13 @@ function Following(props: { client: Client; accepted: Accepted }) {
       </Switch>
     </>
   );
+}
+
+/** What a variable is for, and that a default which only the Fort knows has to be replaced. */
+function hint(v: CatalogEnvVar): string {
+  if (!open(v)) return v.description;
+  const about = v.description.trim();
+  return `${about}${about && !/[.!?]$/.test(about) ? '.' : ''} Enter your Fort's value (replaces ${v.default}).`.trim();
 }
 
 function InstallDialog(props: { client: Client; app: App; projects: string[]; accepted: (a: Accepted) => void; onClose: () => void }) {
@@ -471,18 +566,18 @@ function InstallDialog(props: { client: Client; app: App; projects: string[]; ac
       <Choice label="Project" value={project()} options={props.projects.map((id) => ({ value: id, label: id }))} onChange={setProject} />
       <Text label="Slug" value={inputs().slug} onInput={(slug) => change({ slug })} required />
       <Text label="Display name" value={inputs().displayName} onInput={(displayName) => change({ displayName })} required />
-      <Text label="Factory repository" value={inputs().repository} onInput={(repository) => change({ repository })} required />
+      <Text label="Factory repository" value={inputs().repository} onInput={(repository) => change({ repository })} helper={REPOSITORY} required />
       <Show when={several}>
         <Choice
           label="Platform"
           value={inputs().platform}
-          options={[{ value: '', label: '' }, ...platforms(e).map((p) => ({ value: p, label: p }))]}
+          options={[{ value: '', label: 'Choose a platform' }, ...platforms(e).map((p) => ({ value: p, label: p }))]}
           onChange={(platform) => change({ platform })}
           required
         />
       </Show>
       <For each={settings}>
-        {(v) => <Text label={v.name} value={variable(v)} onInput={(value) => setVariable(v, value)} helper={v.description} required={(v.required ?? false) || open(v)} />}
+        {(v) => <Text label={v.name} value={variable(v)} onInput={(value) => setVariable(v, value)} helper={hint(v)} required={(v.required ?? false) || open(v)} />}
       </For>
       <For each={secrets}>
         {(v) => {
@@ -494,7 +589,7 @@ function InstallDialog(props: { client: Client; app: App; projects: string[]; ac
                 <legend>{v.name}</legend>
                 <Text label="Secret ID" value={s().refId} onInput={(refId) => set({ refId })} helper={v.description} required={needsSecret(v)} />
                 <Text label="Version" value={s().version} onInput={(version) => set({ version })} required={needsSecret(v)} />
-                <More name={v.name}>
+                <More title="File options" of={v.name}>
                   <Text label="Filename" value={s().filename} onInput={(filename) => set({ filename })} />
                   <Text label="Mode" value={s().mode} onInput={(mode) => set({ mode })} />
                   <Text label="UID" value={s().uid} onInput={(uid) => set({ uid })} />
@@ -505,7 +600,7 @@ function InstallDialog(props: { client: Client; app: App; projects: string[]; ac
           );
         }}
       </For>
-      <More name={label(e)}>
+      <More title="Resources">
         <Text label="Cores" type="number" value={inputs().cores} onInput={(cores) => change({ cores })} />
         <Text label="Memory (MiB)" type="number" value={inputs().memoryMib} onInput={(memoryMib) => change({ memoryMib })} />
       </More>
@@ -515,10 +610,10 @@ function InstallDialog(props: { client: Client; app: App; projects: string[]; ac
 }
 
 /** What most people leave as it is, closed at first. */
-function More(props: { name: string; children: JSX.Element }) {
+function More(props: { title: string; of?: string; children: JSX.Element }) {
   return (
     <void-collapsible>
-      <void-collapsible-trigger aria-label={`${props.name}: More details`}>More details</void-collapsible-trigger>
+      <void-collapsible-trigger aria-label={props.of && `${props.of}: ${props.title}`}>{props.title}</void-collapsible-trigger>
       <void-collapsible-content>
         <void-stack gap="inside">{props.children}</void-stack>
       </void-collapsible-content>

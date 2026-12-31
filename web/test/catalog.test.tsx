@@ -68,7 +68,7 @@ const pick = (label: string, value: string) => {
   return settle();
 };
 const search = (value: string) => send(el.querySelector('void-toolbar void-input')!, 'void-input', { value });
-const titles = () => [...el.querySelectorAll('void-card-title')].map((t) => t.textContent!.trim());
+const titles = () => [...el.querySelectorAll('void-card [role=heading]')].map((t) => t.textContent!.trim());
 const alerts = (within: Element = el) => [...within.querySelectorAll('void-alert')].map((a) => a.querySelector('void-alert-title')!.textContent);
 const alert = (title: string) => [...el.querySelectorAll('void-alert')].find((a) => a.querySelector('void-alert-title')!.textContent === title);
 const publish = (...apps: object[]) => (answers[CATALOG] = { schema_version: 1, updated_at: '2026-12-30T11:00:00Z', apps });
@@ -132,12 +132,54 @@ describe('the app catalog', () => {
     await open('/catalog');
     expect(titles()).toEqual(['Board', 'Wiki']);
     const input = el.querySelector('void-toolbar void-input')!;
-    expect([input.getAttribute('placeholder'), input.closest('void-field')!.getAttribute('label')]).toEqual(['Search apps', 'Search apps']);
+    expect([input.getAttribute('placeholder'), input.getAttribute('aria-label')]).toEqual(['Search apps', 'Search apps']);
     await search('NOTES teams');
     expect(titles()).toEqual(['Wiki']);
     await search('notes board');
     expect(titles()).toEqual([]);
     expect(text()).toContain('No matching apps');
+  });
+
+  it('shows only the apps of a category', async () => {
+    publish(wiki(), wiki({ id: 'cam', label: 'Cam', category: 'media' }));
+    await open('/catalog');
+    const select = el.querySelector('void-toolbar select') as HTMLSelectElement;
+    expect([...select.options].map((o) => o.textContent)).toEqual(['All categories', 'media', 'productivity']);
+    const choose = (value: string) => {
+      select.value = value;
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+      return settle();
+    };
+    await choose('media');
+    expect(titles()).toEqual(['Cam']);
+    await search('wiki.example');
+    expect(titles()).toEqual([]);
+    await search('');
+    await choose('');
+    expect(titles()).toEqual(['Cam', 'Wiki']);
+    // One that is gone after a refresh hides nothing.
+    await choose('media');
+    publish(wiki());
+    await press('Refresh');
+    expect(titles()).toEqual(['Wiki']);
+    expect(select.value).toBe('');
+  });
+
+  it('shows who made an app and at most 2 tags on its card, with the others behind a button', async () => {
+    publish(wiki({ tags: ['notes', 'productivity', 'pages'], icon_url: 'https://example.com/wiki.png' }), wiki({ id: 'cam', label: 'Web cam', version: 'v2', tags: ['photos'], icon_url: 'javascript:alert(1)' }));
+    await open('/catalog');
+    const [cam, full] = [...el.querySelectorAll('void-card')];
+    const badges = (within: Element) => [...within.querySelectorAll('void-badge')].map((b) => b.textContent);
+    expect(full!.textContent).toContain('v1.2.0 by Org');
+    expect(cam!.textContent).toContain('v2 by Org');
+    const more = full!.querySelector('void-popover-content')!;
+    expect(badges(full!).slice(0, 2)).toEqual(['productivity', 'notes']);
+    expect(badges(full!)).toHaveLength(2 + badges(more).length);
+    expect(badges(more)).toEqual(['productivity', 'notes', 'pages']);
+    expect(badges(cam!)).toEqual(['productivity', 'photos']);
+    expect(cam!.querySelector('void-popover')).toBeNull();
+    const icons = [full!, cam!].map((c) => c.querySelector('void-avatar')!);
+    expect(icons.map((i) => [i.getAttribute('src'), i.getAttribute('initials')])).toEqual([['https://example.com/wiki.png', 'W'], [null, 'WC']]);
   });
 
   it('reads the approved catalogs only, and gives them no credentials', async () => {
@@ -183,12 +225,17 @@ describe('the app catalog', () => {
   it('shows an app with its images and what it needs, like catalog show', async () => {
     await open('/catalog');
     await search('wiki');
-    el.querySelector<HTMLElement>('void-card-title a')!.click();
+    el.querySelector<HTMLElement>('void-card [role=heading] a')!.click();
     await settle();
     expect(window.location.pathname).toBe(`/forts/home/starport${PAGE}`);
     expect(el.querySelector('h1')!.textContent).toBe('Wiki');
     for (const what of ['1.2.0', 'Example apps', 'linux/arm64', '2 KiB', 'SIGNING_KEY', 'Who signs people in']) expect(text()).toContain(what);
-    expect([...el.querySelectorAll('h2')].map((h) => h.textContent)).toEqual(['Images', 'Variables']); // it has no volumes
+    expect([...el.querySelectorAll('h2')].map((h) => h.textContent)).toEqual(['About', 'Images', 'Variables']); // it has no volumes
+    const facts = el.querySelector('void-split > void-card:last-child void-description-list')!;
+    expect([...facts.querySelectorAll('dt')].map((d) => d.textContent)).toEqual(['Source', 'Version', 'Made by', 'License', 'Links', 'Tags']);
+    // What the catalog leaves out is said in a word.
+    expect([...el.querySelectorAll('tr')].find((row) => row.textContent!.includes('SIGNING_KEY'))!.querySelectorAll('td')[3]!.textContent).toBe('None');
+    expect(text()).not.toContain('—');
     // Links are the catalog's: only those to websites are links.
     expect([...el.querySelectorAll('a[target]')].map((a) => a.getAttribute('href'))).toEqual(['https://example.com/wiki']);
   });
@@ -261,6 +308,18 @@ describe('Install', () => {
     expect(posts()).toEqual([]);
   });
 
+  it('says what to enter where only the Fort knows, and where the image goes', async () => {
+    await open(PAGE);
+    await press('Install');
+    const helper = (label: string) => field(label).querySelector('void-field-helper')!.textContent;
+    expect(helper('ISSUER')).toBe("Who signs people in. Enter your Fort's value (replaces ${WORKFORT_OIDC_ISSUER}).");
+    expect((field('ISSUER').querySelector('void-input') as unknown as { value: string }).value).toBe('');
+    expect(helper('Factory repository')).toBe("Factory repository ID where Starport will store this app's image (for example, img_...).");
+    expect(field('Platform').querySelector('option')!.textContent).toBe('Choose a platform');
+    expect([...dialog()!.querySelectorAll('void-collapsible-trigger')].map((c) => c.textContent)).toEqual(['File options', 'Resources', 'Show release spec']);
+    expect(button('Cancel')!.getAttribute('variant')).toBe('outline');
+  });
+
   it('never takes a secret as a variable', async () => {
     await open(PAGE);
     await press('Install');
@@ -275,6 +334,7 @@ describe('Install', () => {
     publish(wiki({}, { volumes: [volume] }));
     await open(PAGE);
     expect(alert("Can't install this app yet")!.textContent).toContain('/data');
+    expect(alert("Can't install this app yet")!.querySelector('void-alert-title svg')).not.toBeNull();
     expect(button('Install')!.disabled).toBe(true);
     await press('Install');
     expect(dialog()).toBeNull();
@@ -355,6 +415,7 @@ describe('Install', () => {
     answers[OPERATION] = { operation_id: 'spo_1', state: 'OPERATION_STATE_RUNNING' };
     await start();
     expect(alerts()).toEqual([STARTED]);
+    expect([alert(STARTED)!.querySelectorAll('void-spinner').length, el.querySelector('void-progress')]).toEqual([1, null]);
     answers[OPERATION] = { operation_id: 'spo_1', state: 'OPERATION_STATE_SUCCEEDED' };
     answers[STATUS] = status('STARTING');
     await vi.advanceTimersByTimeAsync(3100);

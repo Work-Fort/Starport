@@ -75,6 +75,24 @@ export async function readCatalogs(client: Client, signal: AbortSignal): Promise
 
 export const label = (e: CatalogApp): string => e.label || e.name || e.id;
 
+/** What stands for an app without an icon. */
+export const initials = (e: CatalogApp): string =>
+  label(e)
+    .split(/[\s_-]+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((word) => [...word][0]!.toUpperCase())
+    .join('');
+
+/** The category of an app, then its tags, each once. */
+export const tags = (e: CatalogApp): string[] => [...new Set([e.category, ...e.tags])].filter(Boolean);
+
+/** The version of an app and who made it. */
+export const edition = (e: CatalogApp): string => [e.version && `v${e.version.replace(/^v/i, '')}`, e.author?.name && `by ${e.author.name}`].filter(Boolean).join(' ');
+
+/** An address that a catalog gives, if it is one of a website. */
+export const website = (address: string | undefined): string | undefined => (/^https?:\/\//i.test(address ?? '') ? address : undefined);
+
 /** Whether an app has every word of a search somewhere. */
 export function fits({ entry: e }: App, search: string): boolean {
   const all = [e.id, e.name, e.label, e.tagline, e.description, e.category, e.author?.name ?? '', ...e.tags].join('\n').toLowerCase();
