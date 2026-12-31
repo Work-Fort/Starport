@@ -298,15 +298,30 @@ describe('an installation', () => {
   it('says what needs attention', async () => {
     instead = troubled;
     await open(WIKI);
-    const alert = [...el.querySelectorAll('void-alert')].find((a) => a.querySelector('void-alert-title')!.textContent === 'Needs attention')!;
-    expect([...alert.querySelectorAll('void-stack > span')].map((s) => s.textContent)).toEqual([
-      'State: Failed',
-      'web: Missing secrets',
-      'worker: Unhealthy',
-      'wiki.example.com, Upstream TLS: Not verified',
-      'web: Drifted',
+    const states = (d: Element) => [...d.querySelectorAll('void-state')].map((s) => s.textContent!.trim());
+    const found = [...part('Needs attention').querySelectorAll('dl > div')].map((d) => [d.querySelector('dt')!.textContent, d.querySelector('strong')!.textContent, ...states(d)]);
+    // The state is in the head of the page.
+    expect(found).toEqual([
+      ['Components', 'web', 'Missing secrets'],
+      ['Components', 'worker', 'Unhealthy', '14 restarts'],
+      ['Upstream TLS', 'wiki.example.com', 'Not verified'],
+      ['Image pins', 'web', 'Drifted'],
     ]);
+    expect(part('Needs attention').querySelector('void-card-title void-state')!.getAttribute('color')).toBe('error');
+    // It is a card like the others, and the first of them: not a box of text.
+    expect(part('Needs attention')).toBe(el.querySelector('void-card'));
+    expect([...el.querySelectorAll('void-alert')].map((a) => a.querySelector('void-alert-title')!.textContent)).toEqual(['Rollout: running']);
     expect(text()).toContain('Rollout: running');
+  });
+
+  it('puts the same space between the cards of the overview both ways', async () => {
+    await open(WIKI);
+    const split = part('Database').parentElement!;
+    expect(split.localName).toBe('void-split');
+    // The space of a split is that of a group, unless it is set to that of the stack.
+    expect(split.style.getPropertyValue('--void-gap-group')).toBe('var(--void-gap-stack)');
+    for (const stack of [split.parentElement!, part('Routing').parentElement!]) expect(stack.getAttribute('gap')).toBe('stack');
+    expect(part('Components').parentElement).toBe(part('Routing').parentElement);
   });
 
   it('may have no routes, components or database', async () => {

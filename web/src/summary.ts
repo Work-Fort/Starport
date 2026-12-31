@@ -19,33 +19,39 @@ export const UNHEALTHY: Named = { label: 'Unhealthy', color: 'error' };
 export const MISSING_SECRETS: Named = { label: 'Missing secrets', color: 'error' };
 export const restarts = (n: number): Named => ({ label: n === 1 ? '1 restart' : `${n} restarts`, color: 'warning' });
 
-/** Something that people have to look at, and the part that it is about. */
+/** A part that people have to look at, and all that is wrong with it. */
 export interface Issue {
+  /** Where the overview has more about it, by the label there. */
+  topic: 'State' | 'Components' | 'Database' | 'Routing' | 'Upstream TLS' | 'Image pins';
   part: string;
-  is: Named;
+  is: Named[];
 }
 
 /** What needs attention. Without a status, only what the installation itself says. */
 export function issues(i: Installation, status?: InstallationStatus): Issue[] {
   if (i.uninstalledAt) return [];
   const found: Issue[] = [];
-  const add = (part: string, is: Named) => found.push({ part, is });
+  const add = (topic: Issue['topic'], part: string, ...is: Named[]) => found.push({ topic, part, is });
   const now = status ?? i;
-  if (now.lifecycleState === InstallationLifecycleState.FAILED) add('State', lifecycle(now.lifecycleState));
+  if (now.lifecycleState === InstallationLifecycleState.FAILED) add('State', '', lifecycle(now.lifecycleState));
   for (const c of status?.components ?? []) {
-    if (c.health === ComponentHealth.UNHEALTHY) add(c.name, health(c.health));
-    if (c.secretsMissing) add(c.name, MISSING_SECRETS);
+    const wrong: Named[] = [];
+    if (c.health === ComponentHealth.UNHEALTHY) wrong.push(health(c.health));
+    if (c.secretsMissing) wrong.push(MISSING_SECRETS);
+    // Restarts alone may be long ago. They tell more about what is wrong now.
+    if (wrong.length > 0 && c.restarts > 0) wrong.push(restarts(c.restarts));
+    if (wrong.length > 0) add('Components', c.name, ...wrong);
   }
   const db = databaseOf(i, status);
-  if (db?.state === DatabaseState.FAILED) add('Database', database(db.state));
+  if (db?.state === DatabaseState.FAILED) add('Database', `PostgreSQL ${major(db)}`, database(db.state));
   // Nothing goes to an app that is meant to be stopped.
   if (now.desiredState !== InstallationDesiredState.STOPPED)
     for (const b of now.ingress) {
       const part = b.host || b.ingressSlot;
-      if (b.state === IngressBindingState.MISMATCH || b.state === IngressBindingState.UNAVAILABLE) add(part, binding(b.state));
-      else if (unverified(b)) add(`${part}, Upstream TLS`, upstreamTLS(b));
+      if (b.state === IngressBindingState.MISMATCH || b.state === IngressBindingState.UNAVAILABLE) add('Routing', part, binding(b.state));
+      else if (unverified(b)) add('Upstream TLS', part, upstreamTLS(b));
     }
-  for (const p of status?.pins ?? []) if (p.state === ImagePinState.DRIFTED) add(p.name, pin(p.state));
+  for (const p of status?.pins ?? []) if (p.state === ImagePinState.DRIFTED) add('Image pins', p.name, pin(p.state));
   return found;
 }
 

@@ -22,8 +22,8 @@ import { Link, NavContext } from './nav';
 import { may, type Permission, type ProjectAccess } from './permissions';
 import { createQuery } from './query';
 import type { Tab } from './route';
-import { databaseOf, healthy, issues, major } from './summary';
-import { ActionDialog, Button, Loading, MenuItem, More, Short, State, Table, Text, Trouble } from './ui';
+import { databaseOf, healthy, issues, major, type Issue } from './summary';
+import { ActionDialog, Button, Loading, MenuItem, More, Short, State, Table, Text, Trouble, type Color } from './ui';
 
 /** How often to look while an operation is under way, and otherwise. */
 export const BUSY = 3_000;
@@ -163,7 +163,6 @@ export function InstallationView(props: { client: Client; at: Ref; tab: Tab }) {
       </Show>
       <Show when={answer().data}>
         <Progress seen={seen()} />
-        <Attention seen={seen()} />
         <void-tabs
           variant="underline"
           prop:value={props.tab}
@@ -317,34 +316,42 @@ function Progress(props: { seen: Seen }) {
   );
 }
 
-/** What is wrong, part by part. */
-function Attention(props: { seen: Seen }) {
-  const found = () => issues(props.seen.installation, props.seen.status);
+/** What is wrong, part by part. The head of the page already has the state. */
+function Attention(props: { found: readonly Issue[] }) {
   return (
-    <Show when={found().length > 0}>
-      <void-alert color={found().some((f) => f.is.color === 'error') ? 'error' : 'warning'}>
-        <void-alert-title>Needs attention</void-alert-title>
-        <void-alert-description>
-          <void-stack gap="tight">
-            <For each={found()}>
-              {(f) => (
-                <span>
-                  {f.part}: {f.is.label}
-                </span>
-              )}
-            </For>
-          </void-stack>
-        </void-alert-description>
-      </void-alert>
-    </Show>
+    <Part title={<void-state color={worst(props.found)}>Needs attention</void-state>}>
+      <void-description-list layout="grid" columns="4">
+        <dl>
+          <For each={props.found}>
+            {(f) => (
+              <div>
+                <dt>{f.topic}</dt>
+                <dd>
+                  <void-stack gap="tight">
+                    <strong>{f.part}</strong>
+                    <For each={f.is}>{(is) => <State is={is} />}</For>
+                  </void-stack>
+                </dd>
+              </div>
+            )}
+          </For>
+        </dl>
+      </void-description-list>
+    </Part>
   );
 }
+
+const worst = (found: readonly Issue[]): Color => (found.some((f) => f.is.some((is) => is.color === 'error')) ? 'error' : 'warning');
 
 /** How the app is. What only matters when something is looked into is closed at first. */
 function Overview(props: { installation: Installation; status: InstallationStatus; manage: () => void }) {
   const db = () => databaseOf(props.installation, props.status);
+  const found = () => issues(props.installation, props.status).filter((f) => f.topic !== 'State');
   const app = (
     <void-stack gap="stack">
+      <Show when={found().length > 0}>
+        <Attention found={found()} />
+      </Show>
       <Routing ingress={props.status.ingress} />
       <Components components={props.status.components} />
     </void-stack>
@@ -352,7 +359,8 @@ function Overview(props: { installation: Installation; status: InstallationStatu
   return (
     <void-stack gap="stack">
       <Show when={db()} fallback={app}>
-        <void-split ratio="2:1">
+        {/* As far apart as the cards below each other. */}
+        <void-split ratio="2:1" style="--void-gap-group: var(--void-gap-stack)">
           {app}
           <DatabaseCard db={db()!} manage={props.manage} />
         </void-split>
@@ -572,7 +580,7 @@ function DatabaseCard(props: { db: ManagedDatabase; manage: () => void }) {
 }
 
 /** A card of the overview. */
-function Part(props: { title: string; end?: JSX.Element; foot?: JSX.Element; children: JSX.Element }) {
+function Part(props: { title: JSX.Element; end?: JSX.Element; foot?: JSX.Element; children: JSX.Element }) {
   return (
     <void-card>
       <void-card-header>
