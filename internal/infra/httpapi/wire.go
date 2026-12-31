@@ -179,6 +179,15 @@ func fromRelease(in *starportv1.ReleaseSpec) *domain.Release {
 	return out
 }
 
+func fromImports(in []*starportv1.CatalogArtifactImportIntent) (out []domain.ArtifactImport) {
+	for _, a := range in {
+		out = append(out, domain.ArtifactImport{Catalog: a.GetCatalogId(), Entry: a.GetEntryId(), Release: a.GetReleaseId(),
+			EntryDigest: a.GetEntryDigest(), Platform: a.GetPlatform(), SourceIndex: a.GetSourceIndexDigest(),
+			Image: domain.ImageRef{Repository: a.GetTargetImageRepoId(), Digest: a.GetPlatformManifestDigest()}})
+	}
+	return out
+}
+
 func fromResources(r *starportv1.ResourceLimits) domain.Resources {
 	return domain.Resources{Cores: r.GetCores(), MemoryMiB: r.GetMemoryMib()}
 }
@@ -297,6 +306,9 @@ func toOperation(o domain.Operation) *starportv1.Operation {
 		out.Error = &starportv1.StarportError{Code: starportv1.StarportErrorCode_STARPORT_ERROR_CODE_STALE_GENERATION, Message: "The installation was stopped meanwhile."}
 	case o.Failure != "":
 		out.Error = failures[o.Failure]
+		if known := out.Error; known != nil && o.FailureField != "" {
+			out.Error = &starportv1.StarportError{Code: known.Code, Message: known.Message, Field: o.FailureField}
+		}
 	}
 	return out
 }

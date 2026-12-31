@@ -39,6 +39,8 @@ type Deployer struct {
 	ingress *Ingress
 	// upstream gets apps their certificates. Without it no slot may need one.
 	upstream *UpstreamTLS
+	// imports copies images to Factory. Without it no operation may need that.
+	imports *Importer
 }
 
 var _ domain.Runtime = (*Deployer)(nil)
@@ -69,6 +71,12 @@ func (d *Deployer) With(worker *Worker, ingress *Ingress) *Deployer {
 // Enroll has the Deployer get apps their certificates with upstream.
 func (d *Deployer) Enroll(upstream *UpstreamTLS) *Deployer {
 	d.upstream = upstream
+	return d
+}
+
+// Import has the Deployer copy images to Factory with m.
+func (d *Deployer) Import(m *Importer) *Deployer {
+	d.imports = m
 	return d
 }
 
@@ -166,8 +174,9 @@ func (d *Deployer) pinTarget(ctx context.Context, i domain.Installation, e domai
 	}
 	plan := domain.PlanPins(active, target, held, d.now().Add(settings.RollbackWindow()))
 	// The first attempt asks Factory about every pin. While it then waits for the
-	// components it doesn't ask again for those it made.
-	return d.applyPins(ctx, i.ID, e, plan, held, op.Status == domain.OperationRunning, fence)
+	// components it doesn't ask again for those it made. An import comes before that attempt.
+	asked := op.Status == domain.OperationRunning && (len(op.Imports) == 0 || op.Imported)
+	return d.applyPins(ctx, i.ID, e, plan, held, asked, fence)
 }
 
 func (d *Deployer) applyPins(ctx context.Context, id domain.InstallationID, e domain.Enrollment, plan domain.PinPlan, held []domain.Pin, trust bool, fence func() error) error {

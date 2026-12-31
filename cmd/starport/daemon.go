@@ -17,6 +17,7 @@ import (
 	"github.com/Work-Fort/Starport/internal/app"
 	"github.com/Work-Fort/Starport/internal/config"
 	"github.com/Work-Fort/Starport/internal/domain"
+	"github.com/Work-Fort/Starport/internal/infra/armory"
 	"github.com/Work-Fort/Starport/internal/infra/container"
 	"github.com/Work-Fort/Starport/internal/infra/factory"
 	"github.com/Work-Fort/Starport/internal/infra/httpapi"
@@ -70,7 +71,9 @@ func runDaemon(ctx context.Context, cfg *config.Config) (err error) {
 
 	peers := peer.New(store, secrets)
 	runs := runtimeOf(engine, store, secrets, peers)
-	service := app.NewService(store, store, store).Limit(runs.check)
+	registry := factory.New(store, secrets)
+	imports := app.NewImporter(peers, armory.New(nil, ""), registry)
+	service := app.NewService(store, store, store).Limit(runs.check).Import(imports)
 	api := &httpapi.API{Health: app.NewHealth(store), Version: Version, Service: service, Tasks: app.NewTasks(service, store), UI: webui.Files()}
 	// The background work ends before the database closes.
 	ctx, stop := context.WithCancel(ctx)
@@ -86,7 +89,6 @@ func runDaemon(ctx context.Context, cfg *config.Config) (err error) {
 		api.Tokens = tokens
 		background.Go(func() { tokens.Run(ctx) })
 	}
-	registry := factory.New(store, secrets)
 	deployer := app.NewDeployer(store, registry, runs.compute, secrets, time.Now)
 	worker := app.NewWorker(store, app.Runtimes{Databases: runs.databases, Jobs: runs.jobs, Secrets: secrets, Registry: registry})
 	var signer domain.UpstreamSigner
@@ -95,8 +97,11 @@ func runDaemon(ctx context.Context, cfg *config.Config) (err error) {
 	}
 	upstream := app.NewUpstreamTLS(store, runs.drives, signer, cfg.UpstreamCA.DNSSuffix, time.Now)
 	api.Upstream, api.Nodes = upstream, cfg.UpstreamCA.Nodes
-	deployer.With(worker, app.NewIngress(store, peers, peers).Verify(stepca.NewProber(ca))).Enroll(upstream)
-	background.Go(func() { app.NewReconciler(store, store, deployer).Run(ctx, reconcileEvery) })
+	deployer.With(worker, app.NewIngress(store, peers, peers).Verify(stepca.NewProber(ca))).Enroll(upstream).Import(imports)
+	background.Go(func() {
+		app.NewReconciler(store, store, deployer).Run(ctx, reconcileEvery)
+		imports.Wait() // they use the database
+	})
 	background.Go(func() { worker.Run(ctx, reconcileEvery) })
 
 	servers := []*http.Server{api.Server(cfg.Addr)}

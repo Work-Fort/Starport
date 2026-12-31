@@ -19,6 +19,8 @@ type Service struct {
 	store       domain.InstallationStore
 	// runs fails if the runtime can't run a release.
 	runs func(domain.Release) error
+	// imports says what may be imported. Without it nothing can be.
+	imports *Importer
 }
 
 // NewService returns a Service.
@@ -29,6 +31,12 @@ func NewService(authority domain.Authority, enrollments domain.EnrollmentReader,
 // Limit has the Service refuse each release for which runs fails, before it is recorded.
 func (s *Service) Limit(runs func(domain.Release) error) *Service {
 	s.runs = runs
+	return s
+}
+
+// Import has the Service accept imports that m allows.
+func (s *Service) Import(m *Importer) *Service {
+	s.imports = m
 	return s
 }
 
@@ -74,6 +82,14 @@ func (s *Service) Submit(ctx context.Context, c domain.Change) (domain.Operation
 	if err := s.MayChange(ctx, c.Caller, c.ProjectID, c.Installation, c.Kind); err != nil {
 		return domain.Operation{}, err
 	}
+	if len(c.Imports) > 0 {
+		if err := domain.TooManyImports(c.Imports); err != nil {
+			return domain.Operation{}, err
+		}
+		if err := s.imports.approved(ctx, c.Imports); err != nil {
+			return domain.Operation{}, err
+		}
+	}
 	if c.Kind == domain.OperationRollback {
 		// What it goes back to must still be allowed. The store refuses a revision that
 		// isn't there or is of another installation.
@@ -97,6 +113,12 @@ func (s *Service) Submit(ctx context.Context, c domain.Change) (domain.Operation
 	}
 	if c.Kind == domain.OperationDeploy || c.Kind == domain.OperationRollout {
 		e, err := s.enrollment(ctx, c)
+		// Without an enrollment the store refuses c in any case.
+		if len(c.Imports) > 0 && e.ID != "" && (err == nil || errors.Is(err, domain.ErrIdempotencyMismatch)) {
+			if denied := s.imports.writable(ctx, e, c.Imports); denied != nil {
+				return domain.Operation{}, denied
+			}
+		}
 		if err != nil {
 			return domain.Operation{}, err
 		}
@@ -117,14 +139,18 @@ func (s *Service) Submit(ctx context.Context, c domain.Change) (domain.Operation
 
 // enrollment returns the enrollment of the installation that c is about, or will
 // create. It is empty if there is none for a new one: then the store refuses c,
-// after it has looked whether the slug is taken.
+// after it has looked whether the slug is taken. With ErrIdempotencyMismatch it is that of
+// the installation that the key was used for.
 func (s *Service) enrollment(ctx context.Context, c domain.Change) (domain.Enrollment, error) {
 	id := c.Installation
+	var mismatch error
 	if c.Kind == domain.OperationDeploy {
 		before, err := s.store.Replay(ctx, c)
 		switch {
 		case err == nil:
 			id = before.InstallationID
+		case errors.Is(err, domain.ErrIdempotencyMismatch):
+			id, mismatch = before.InstallationID, err
 		case !errors.Is(err, domain.ErrNotFound):
 			return domain.Enrollment{}, err
 		default:
@@ -143,7 +169,10 @@ func (s *Service) enrollment(ctx context.Context, c domain.Change) (domain.Enrol
 	if errors.Is(err, domain.ErrNotFound) {
 		return e, fmt.Errorf("the installation isn't enrolled: %w", domain.ErrPermissionDenied)
 	}
-	return e, unavailable(err)
+	if err != nil {
+		return e, unavailable(err)
+	}
+	return e, mismatch
 }
 
 // approve checks that an operator allows the installation what the release needs, and

@@ -92,6 +92,10 @@ type Enrollment struct {
 	// other only has registry:read.
 	PinCredential  string `json:"pin_credential"`
 	PullCredential string `json:"pull_credential"`
+	// PushCredential is the name of one with registry:read and registry:write on the
+	// repositories that images may be imported to, and nothing else. Without it nothing
+	// can be imported.
+	PushCredential string `json:"push_credential,omitempty"`
 	// NetworkCIDR is the IPv4 block of the installation's private network.
 	NetworkCIDR string `json:"network_cidr"`
 	// Secrets are the IDs of the secrets that the installation may have.
@@ -243,6 +247,10 @@ func (e Enrollment) check(field string) error {
 		return invalid(field+".pull_credential", "want the name of a credential")
 	case e.PinCredential == e.PullCredential:
 		return invalid(field+".pull_credential", "must not be the credential that writes pins")
+	case e.PushCredential != "" && !opaqueRE.MatchString(e.PushCredential):
+		return invalid(field+".push_credential", "want the name of a credential")
+	case e.PushCredential != "" && (e.PushCredential == e.PinCredential || e.PushCredential == e.PullCredential):
+		return invalid(field+".push_credential", "must not be the credential that pulls or writes pins")
 	}
 	if !privateBlock(e.NetworkCIDR) {
 		return invalid(field+".network_cidr", "want a private IPv4 block of /16 to /28")
@@ -311,6 +319,8 @@ func (e Enrollment) Overlap(o Enrollment) error {
 		return invalid("pin_prefix", "%s and %s overlap", e.ID, o.ID)
 	case e.PinCredential == o.PinCredential || e.PinCredential == o.PullCredential || e.PullCredential == o.PinCredential:
 		return invalid("pin_credential", "%s and %s share one", e.ID, o.ID)
+	case e.pushesAs(o) || o.pushesAs(e):
+		return invalid("push_credential", "%s and %s share one", e.ID, o.ID)
 	}
 	for _, a := range e.blocks() {
 		if slices.ContainsFunc(o.blocks(), func(b string) bool { return overlap(a, b) }) {
@@ -318,6 +328,11 @@ func (e Enrollment) Overlap(o Enrollment) error {
 		}
 	}
 	return nil
+}
+
+// pushesAs reports whether e pushes with any credential of o.
+func (e Enrollment) pushesAs(o Enrollment) bool {
+	return e.PushCredential != "" && slices.Contains([]string{o.PushCredential, o.PinCredential, o.PullCredential}, e.PushCredential)
 }
 
 // CheckURL wants HTTPS, since credentials are sent there. Only a loopback address

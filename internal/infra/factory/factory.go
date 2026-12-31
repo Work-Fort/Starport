@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Package factory finds images in Factory and keeps them with pins. It never
-// fetches an image: Nexus pulls it from the registry by its digest.
+// Package factory finds images in Factory and keeps them with pins, and brings there those
+// that are imported. It never fetches one to run it: Nexus pulls it from the registry by
+// its digest.
 package factory
 
 import (
@@ -35,6 +36,7 @@ type Client struct {
 	settings    domain.SettingsReader
 	credentials domain.CredentialSource
 	http        *http.Client
+	transfers   *http.Client // without a limit for the whole request
 }
 
 var _ domain.Registry = (*Client)(nil)
@@ -42,11 +44,10 @@ var _ domain.Registry = (*Client)(nil)
 // New returns a Client. It reads the settings and credentials for each call, so
 // that new ones are used at once.
 func New(settings domain.SettingsReader, credentials domain.CredentialSource) *Client {
-	return &Client{settings: settings, credentials: credentials, http: &http.Client{
-		Timeout: timeout,
-		// A redirect could take the credential elsewhere.
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}}
+	// A redirect could take the credential elsewhere.
+	stay := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &Client{settings: settings, credentials: credentials, http: &http.Client{Timeout: timeout, CheckRedirect: stay},
+		transfers: &http.Client{CheckRedirect: stay}}
 }
 
 // refusal is an answer of Factory other than success. It leaves out the message,

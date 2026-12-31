@@ -97,6 +97,24 @@ func readRoute(ctx context.Context, c *Client, id string) (domain.Route, error) 
 	return route, nil
 }
 
+// CatalogSources implements domain.CatalogApprovals. Any refusal means that it isn't known
+// what the Fort approves.
+func (p *Pylon) CatalogSources(ctx context.Context) ([]domain.CatalogSource, error) {
+	var out pylonv1.ListCatalogSourcesResponse
+	status, _, err := p.client.call(ctx, http.MethodGet, nil, &out, "api", "catalog-sources")
+	if err != nil {
+		return nil, fmt.Errorf("catalog sources: %w", err)
+	}
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("catalog sources: pylon answered %d: %w", status, domain.ErrUnavailable)
+	}
+	var sources []domain.CatalogSource
+	for _, s := range out.GetCatalogSources() {
+		sources = append(sources, domain.CatalogSource{ID: s.GetId(), URL: s.GetUrl()})
+	}
+	return sources, nil
+}
+
 // Endpoint implements domain.Gateway.
 func (p *Pylon) Endpoint(ctx context.Context, id string) (domain.Endpoint, error) {
 	var out pylonv1.GetEndpointResponse

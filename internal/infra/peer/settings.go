@@ -14,7 +14,7 @@ import (
 	"github.com/Work-Fort/Starport/internal/domain"
 )
 
-// Peers implements domain.Gateway and domain.Nodes for the services that the settings
+// Peers implements domain.Gateway, domain.Nodes and domain.CatalogApprovals for the services that the settings
 // name. It reads settings and credentials for each call, so a change of them needs
 // no restart.
 type Peers struct {
@@ -29,6 +29,8 @@ type Peers struct {
 var (
 	_ domain.Gateway = (*Peers)(nil)
 	_ domain.Nodes   = (*Peers)(nil)
+
+	_ domain.CatalogApprovals = (*Peers)(nil)
 )
 
 // New returns Peers.
@@ -153,6 +155,15 @@ func (p *Peers) PointEndpoint(ctx context.Context, e domain.Endpoint, to *domain
 		return 0, err
 	}
 	return g.PointEndpoint(ctx, e, to)
+}
+
+// CatalogSources implements domain.CatalogApprovals.
+func (p *Peers) CatalogSources(ctx context.Context) ([]domain.CatalogSource, error) {
+	g, err := p.pylon(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return g.CatalogSources(ctx)
 }
 
 // Publishing implements domain.Nodes.

@@ -17,6 +17,7 @@ import (
 
 	"github.com/Work-Fort/Starport/internal/app"
 	"github.com/Work-Fort/Starport/internal/domain"
+	"github.com/Work-Fort/Starport/internal/infra/armory"
 	"github.com/Work-Fort/Starport/internal/infra/container"
 	"github.com/Work-Fort/Starport/internal/infra/dbtest"
 	"github.com/Work-Fort/Starport/internal/infra/factory"
@@ -86,6 +87,9 @@ type service struct {
 	nodeAPI  http.Handler // what callers with a client certificate reach
 	// engine runs the apps instead of nexus, if it is set.
 	engine *container.Client
+	// catalogs is how catalogs are reached, if not as usual.
+	catalogs http.RoundTripper
+	imports  *app.Importer
 }
 
 const appSuffix = "apps.example"
@@ -136,6 +140,7 @@ func (s *service) open() {
 	secrets, clock := secretfiles.New(s.dir), func() time.Time { return s.clock }
 	s.store, s.authority = store, &authority{Store: store}
 	registry, peers := factory.New(store, secrets), peer.New(store, secrets)
+	s.imports = app.NewImporter(peers, armory.New(s.catalogs, s.dir), registry)
 	runs := runtimeOf(s.engine, store, secrets, peers)
 	s.worker = app.NewWorker(store, app.Runtimes{Databases: runs.databases, Jobs: runs.jobs, Secrets: secrets, Registry: registry, Now: clock})
 	var signer domain.UpstreamSigner
@@ -148,9 +153,9 @@ func (s *service) open() {
 	}
 	s.upstream = app.NewUpstreamTLS(store, runs.drives, signer, appSuffix, clock)
 	deployer := app.NewDeployer(store, registry, runs.compute, secrets, clock).
-		With(s.worker, app.NewIngress(store, peers, peers).Verify(stepca.NewProber(ca))).Enroll(s.upstream)
+		With(s.worker, app.NewIngress(store, peers, peers).Verify(stepca.NewProber(ca))).Enroll(s.upstream).Import(s.imports)
 	s.Reconciler = app.NewReconciler(store, store, deployer)
-	service := app.NewService(s.authority, store, store).Limit(runs.check)
+	service := app.NewService(s.authority, store, store).Limit(runs.check).Import(s.imports)
 	api := &httpapi.API{Health: app.NewHealth(store), Service: service, Tasks: app.NewTasks(service, store), Tokens: tokens{}, Upstream: s.upstream, Nodes: nodes}
 	s.handler = api.Server("").Handler
 	// TestTheNodeAPIOfTheDaemon has the real listener.

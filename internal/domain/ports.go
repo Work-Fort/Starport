@@ -2,7 +2,10 @@
 
 package domain
 
-import "context"
+import (
+	"context"
+	"io"
+)
 
 // Pinger checks that a dependency answers.
 type Pinger interface {
@@ -51,7 +54,8 @@ type InstallationStore interface {
 	// the installation, and with ErrInProgress while a Task of it hasn't ended.
 	Submit(ctx context.Context, c Change) (Operation, error)
 	// Replay returns the operation that c made before, and ErrNotFound if its key
-	// is new. It fails with ErrIdempotencyMismatch if that was another request.
+	// is new. If that was another request it returns the operation of that one with
+	// ErrIdempotencyMismatch.
 	Replay(ctx context.Context, c Change) (Operation, error)
 	InstallationReader
 	// Operation also returns a Task without an operation of its own as one.
@@ -105,8 +109,9 @@ type OperationQueue interface {
 	// DeferOperation puts an open operation last. A failure blocks it and counts as
 	// an attempt; without one it goes on running.
 	DeferOperation(ctx context.Context, id OperationID, why FailureCode) error
-	// FailOperation ends it. What ran before stays the active revision.
-	FailOperation(ctx context.Context, id OperationID, why FailureCode) error
+	// FailOperation ends it. What ran before stays the active revision. field is what in
+	// the request it is about, or empty.
+	FailOperation(ctx context.Context, id OperationID, why FailureCode, field string) error
 }
 
 // Runtime runs installations.
@@ -134,6 +139,8 @@ type RuntimeStore interface {
 	SlotsInUse(ctx context.Context, id InstallationID) ([]string, error)
 	// CheckOpen fails with ErrStale if the operation has ended.
 	CheckOpen(ctx context.Context, id OperationID) error
+	// MarkImported records that the imports of an open operation are done.
+	MarkImported(ctx context.Context, id OperationID) error
 	// AddUnit records a unit, unless it is there, for an operation that must be
 	// open. It returns the recorded one.
 	AddUnit(ctx context.Context, op OperationID, u Unit) (Unit, error)
@@ -166,6 +173,46 @@ type Registry interface {
 	EnsurePin(ctx context.Context, e Enrollment, p Pin) (int64, error)
 	// RemovePin deletes the pin, if it is there.
 	RemovePin(ctx context.Context, e Enrollment, p Pin) error
+}
+
+// CatalogApprovals says which catalogs the Fort approves: Pylon does.
+type CatalogApprovals interface {
+	// CatalogSources returns those approved now. It fails with ErrUnavailable if that
+	// can't be determined.
+	CatalogSources(ctx context.Context) ([]CatalogSource, error)
+}
+
+// Catalogs reads catalogs and the public objects that they deliver. It fails with
+// ErrUnavailable if that may work later.
+type Catalogs interface {
+	// Release returns the published release of an app, or ErrNotFound.
+	Release(ctx context.Context, from CatalogSource, entry string) (CatalogRelease, error)
+	// Fetch gets a manifest or, with blob, another object below base. What it returns has
+	// exactly the size and digest of d. It fails with ErrNotFound if there is no such
+	// object, and with ErrInvalid if it is a different one.
+	Fetch(ctx context.Context, base string, d Descriptor, blob bool) (Fetched, error)
+}
+
+// Fetched is an object that was checked. Whoever has it must remove it.
+type Fetched interface {
+	Open() (io.ReadCloser, error)
+	Remove() error
+}
+
+// ImageStore is Factory, for the images that Starport brings there with the enrollment's
+// push credential. ErrPermissionDenied means that it may not write to the repository, or
+// that there is none.
+type ImageStore interface {
+	// CheckWritable changes nothing.
+	CheckWritable(ctx context.Context, e Enrollment, repository string) error
+	// HasBlob reports whether the repository has it.
+	HasBlob(ctx context.Context, e Enrollment, repository string, d Descriptor) (bool, error)
+	// Manifest and Blob return a small object by its digest, or ErrNotFound.
+	Manifest(ctx context.Context, e Enrollment, image ImageRef) ([]byte, error)
+	Blob(ctx context.Context, e Enrollment, repository string, d Descriptor) ([]byte, error)
+	PushBlob(ctx context.Context, e Enrollment, repository string, d Descriptor, content io.Reader) error
+	// PushManifest pushes these very bytes, after all blobs.
+	PushManifest(ctx context.Context, e Enrollment, image ImageRef, mediaType string, raw []byte) error
 }
 
 // Compute runs components: Nexus, or a local container engine.

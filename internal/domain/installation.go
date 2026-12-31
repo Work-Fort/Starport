@@ -168,9 +168,15 @@ type Operation struct {
 	Attempts       int      // how many failed
 	BackupID       BackupID // of a backup or restore
 	JobRunID       JobRunID // of an ad hoc job
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
-	CreatedBy      Principal
+	// Imports are what to copy to Factory before anything else, and Imported says that
+	// they are there and pinned.
+	Imports  []ArtifactImport
+	Imported bool
+	// FailureField is what in the request Failure is about, if that is known.
+	FailureField string
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+	CreatedBy    Principal
 }
 
 // Principal is an authenticated caller: "user:<sub>" by a token, or "mtls:<name>"
@@ -208,8 +214,9 @@ type Change struct {
 	EnrollmentID string
 	// Expected is the generation that the change is based on. A deploy has none.
 	Expected int64
-	Release  *Release   // with a deploy or rollout
-	Revision RevisionID // with a rollback: the one to go back to
+	Release  *Release         // with a deploy or rollout
+	Imports  []ArtifactImport // with a deploy or rollout: what Factory doesn't have yet
+	Revision RevisionID       // with a rollback: the one to go back to
 	// Key makes the change happen once for the caller, kind and installation (or
 	// project). Repeating it returns the operation that the first one made.
 	Key string
@@ -245,7 +252,10 @@ func (c Change) Check() error {
 		if c.Release == nil {
 			return invalid("release", "is required")
 		}
-		return c.Release.Check()
+		if err := c.Release.Check(); err != nil {
+			return err
+		}
+		return checkImports(c.Imports, *c.Release)
 	}
 	return nil
 }
