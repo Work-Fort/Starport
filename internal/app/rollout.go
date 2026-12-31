@@ -42,10 +42,21 @@ func (r *rollout) run(ctx context.Context) error {
 			}
 		}
 	}
+	importing := len(r.op.Imports) > 0 && !r.op.Imported
+	if importing {
+		if err := r.imports.ensure(ctx, r.op, r.enrollment, r.fence); err != nil {
+			return fmt.Errorf("import the images: %w", err)
+		}
+	}
 	// Images are kept before anything runs. Without that nothing starts.
 	fence := func() error { return r.fence(ctx) }
 	if err := r.pinTarget(ctx, r.i, r.enrollment, release, r.op, fence); err != nil {
 		return fmt.Errorf("pin the images: %w", err)
+	}
+	if importing { // only now does Factory keep them
+		if err := r.store.MarkImported(ctx, r.op.ID); err != nil {
+			return err
+		}
 	}
 	if err := fence(); err != nil {
 		return err

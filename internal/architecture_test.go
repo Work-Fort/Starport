@@ -117,7 +117,7 @@ func TestNothingGoesAroundThePorts(t *testing.T) {
 	for _, w := range wrong {
 		t.Error(w)
 	}
-	for _, dir := range []string{"cmd/starport", "cmd/starport-pg", "internal/app", "internal/config", "internal/domain", "internal/infra/apiclient", "internal/infra/container", "internal/infra/factory", "internal/infra/httpapi", "internal/infra/mtls", "internal/infra/nexus", "internal/infra/peer", "internal/infra/pgentry", "internal/infra/sqlstore", "internal/infra/stepca", "web"} {
+	for _, dir := range []string{"cmd/starport", "cmd/starport-pg", "internal/app", "internal/config", "internal/domain", "internal/infra/apiclient", "internal/infra/armory", "internal/infra/container", "internal/infra/factory", "internal/infra/httpapi", "internal/infra/mtls", "internal/infra/nexus", "internal/infra/peer", "internal/infra/pgentry", "internal/infra/sqlstore", "internal/infra/stepca", "web"} {
 		if !dirs[dir] {
 			t.Errorf("found no code in %s: were its rules left behind?", dir)
 		}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -91,10 +92,10 @@ func TestCreate(t *testing.T) {
 			o.InstallationID != i.ID || o.Generation != 1 || o.Status != domain.OperationPending || i.Observed != (domain.Observation{}) {
 			t.Fatalf("%+v %+v", i, o)
 		}
-		if again, err := s.Submit(t.Context(), request("web")); err != nil || again != o {
+		if again, err := s.Submit(t.Context(), request("web")); err != nil || !reflect.DeepEqual(again, o) {
 			t.Errorf("the repeated request returned %+v, %v, want %+v", again, err, o)
 		}
-		if read, err := s.Operation(t.Context(), o.ID); err != nil || read != o {
+		if read, err := s.Operation(t.Context(), o.ID); err != nil || !reflect.DeepEqual(read, o) {
 			t.Errorf("read %+v, %v", read, err)
 		}
 		r, err := s.Revision(t.Context(), o.Revision)
@@ -178,7 +179,7 @@ func TestNewerGenerationsFenceOlderOnes(t *testing.T) {
 		late := domain.Observation{ResourceID: "r", Generation: 1, State: domain.DesiredRunning}
 		want(t, s.CompleteOperation(ctx, first.ID, late), domain.ErrStale)
 		want(t, s.DeferOperation(ctx, first.ID, ""), domain.ErrStale)
-		want(t, s.FailOperation(ctx, first.ID, domain.FailureDenied), domain.ErrStale)
+		want(t, s.FailOperation(ctx, first.ID, domain.FailureDenied, ""), domain.ErrStale)
 		want(t, s.CheckOpen(ctx, first.ID), domain.ErrStale)
 		_, err = s.AddUnit(ctx, first.ID, domain.Unit{InstallationID: i.ID, Generation: 1, Component: "web", Name: "x"})
 		want(t, err, domain.ErrStale)
@@ -251,7 +252,7 @@ func TestUnitsAndPins(t *testing.T) {
 		if ids, err := s.SettledInstallations(ctx, "", 10); err != nil || len(ids) != 0 {
 			t.Errorf("%v, %v", ids, err)
 		}
-		must(t, s.FailOperation(ctx, o.ID, domain.FailureNotReady))
+		must(t, s.FailOperation(ctx, o.ID, domain.FailureNotReady, ""))
 		if ids, err := s.SettledInstallations(ctx, "", 10); err != nil || len(ids) != 1 {
 			t.Errorf("%v, %v", ids, err)
 		}

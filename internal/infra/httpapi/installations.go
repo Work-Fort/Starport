@@ -97,7 +97,8 @@ func (a *API) installations(mux *http.ServeMux, identify Identify) {
 	handle("POST "+one+"/rollouts", http.StatusAccepted, func(c call) (proto.Message, error) {
 		in := &starportv1.RolloutRequest{}
 		return a.change(c, domain.OperationRollout, in, func() domain.Change {
-			return domain.Change{Key: in.GetIdempotencyKey(), Expected: in.GetExpectedGeneration(), Release: fromRelease(in.GetRelease())}
+			return domain.Change{Key: in.GetIdempotencyKey(), Expected: in.GetExpectedGeneration(), Release: fromRelease(in.GetRelease()),
+				Imports: fromImports(in.GetArtifactImports())}
 		})
 	})
 	handle("POST "+one+"/stop", http.StatusAccepted, func(c call) (proto.Message, error) {
@@ -117,7 +118,8 @@ func (a *API) installations(mux *http.ServeMux, identify Identify) {
 func (a *API) create(c call) (proto.Message, error) {
 	in := &starportv1.CreateInstallationRequest{}
 	return a.change(c, domain.OperationDeploy, in, func() domain.Change {
-		return domain.Change{Key: in.GetIdempotencyKey(), Slug: in.GetSlug(), DisplayName: in.GetDisplayName(), Release: fromRelease(in.GetRelease())}
+		return domain.Change{Key: in.GetIdempotencyKey(), Slug: in.GetSlug(), DisplayName: in.GetDisplayName(), Release: fromRelease(in.GetRelease()),
+			Imports: fromImports(in.GetArtifactImports())}
 	})
 }
 

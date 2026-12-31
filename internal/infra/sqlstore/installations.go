@@ -17,7 +17,7 @@ const (
 	installationColumns = `id, project_id, CASE WHEN released_slug <> '' THEN released_slug ELSE slug END, display_name, enrollment_id, desired, generation, active_revision_id, resource_id,
 		observed_generation, observed_state, uninstall_requested <> 0, uninstalled_at, created_at, updated_at, created_by, updated_by`
 	operationColumns = `id, project_id, installation_id, kind, generation, desired, revision_id, idempotency_key, status, failure,
-		attempts, created_at, updated_at, created_by`
+		attempts, created_at, updated_at, created_by, imports, imported, failure_field`
 	revisionColumns = `id, installation_id, project_id, sequence, document, created_at, created_by`
 	openStatuses    = `('pending', 'running', 'blocked')`
 )
@@ -33,10 +33,14 @@ func scanInstallation(scan func(...any) error) (i domain.Installation, err error
 }
 
 func scanOperation(scan func(...any) error) (o domain.Operation, err error) {
-	var created, updated int64
+	var created, updated, imported int64
+	var imports string
 	err = scan(&o.ID, &o.ProjectID, &o.InstallationID, &o.Kind, &o.Generation, &o.Desired, &o.Revision, &o.IdempotencyKey, &o.Status,
-		&o.Failure, &o.Attempts, &created, &updated, &o.CreatedBy)
-	o.CreatedAt, o.UpdatedAt = at(created), at(updated)
+		&o.Failure, &o.Attempts, &created, &updated, &o.CreatedBy, &imports, &imported, &o.FailureField)
+	o.CreatedAt, o.UpdatedAt, o.Imported = at(created), at(updated), imported != 0
+	if err == nil && imports != "" {
+		err = json.Unmarshal([]byte(imports), &o.Imports)
+	}
 	return o, notFound(err)
 }
 
@@ -81,8 +85,9 @@ func identify(c domain.Change) (path, fingerprint string, err error) {
 		Slug, DisplayName string
 		Expected          int64
 		Release           *domain.Release
-		Revision          domain.RevisionID `json:",omitempty"`
-	}{c.Slug, c.DisplayName, c.Expected, c.Release, c.Revision})
+		Revision          domain.RevisionID       `json:",omitempty"`
+		Imports           []domain.ArtifactImport `json:",omitempty"`
+	}{c.Slug, c.DisplayName, c.Expected, c.Release, c.Revision, c.Imports})
 	sum := sha256.Sum256(request)
 	return path, hex.EncodeToString(sum[:]), err
 }
@@ -101,10 +106,10 @@ func (q querier) replay(ctx context.Context, c domain.Change) (o domain.Operatio
 		c.Caller, path, c.Key).Scan(&before, &made)); err != nil {
 		return o, err
 	}
-	if before != fingerprint {
-		return o, domain.ErrIdempotencyMismatch
+	if o, err = q.operation(ctx, made); err == nil && before != fingerprint {
+		err = domain.ErrIdempotencyMismatch
 	}
-	return q.operation(ctx, made)
+	return o, err
 }
 
 // Replay implements domain.InstallationStore.
@@ -120,7 +125,7 @@ func (s *Store) Submit(ctx context.Context, c domain.Change) (o domain.Operation
 		}
 		ms := now()
 		o = domain.Operation{ID: domain.OperationID(newID("spo")), ProjectID: c.ProjectID, InstallationID: c.Installation, Kind: c.Kind,
-			Desired: domain.DesiredRunning, IdempotencyKey: c.Key, Status: domain.OperationPending,
+			Desired: domain.DesiredRunning, IdempotencyKey: c.Key, Status: domain.OperationPending, Imports: c.Imports,
 			CreatedAt: at(ms), UpdatedAt: at(ms), CreatedBy: c.Caller}
 		if c.Kind == domain.OperationStop || c.Kind == domain.OperationUninstall {
 			o.Desired = domain.DesiredStopped
@@ -150,9 +155,27 @@ func (s *Store) Submit(ctx context.Context, c domain.Change) (o domain.Operation
 }
 
 func (q querier) addOperation(ctx context.Context, o domain.Operation) error {
-	return q.exec(ctx, `INSERT INTO operations (`+operationColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	imports := ""
+	if len(o.Imports) > 0 {
+		document, err := json.Marshal(o.Imports)
+		if err != nil {
+			return err
+		}
+		imports = string(document)
+	}
+	return q.exec(ctx, `INSERT INTO operations (`+operationColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '')`,
 		o.ID, o.ProjectID, o.InstallationID, o.Kind, o.Generation, o.Desired, o.Revision, o.IdempotencyKey, o.Status, o.Failure,
-		o.Attempts, o.CreatedAt.UnixMilli(), o.UpdatedAt.UnixMilli(), o.CreatedBy)
+		o.Attempts, o.CreatedAt.UnixMilli(), o.UpdatedAt.UnixMilli(), o.CreatedBy, imports)
+}
+
+// MarkImported implements domain.RuntimeStore.
+func (s *Store) MarkImported(ctx context.Context, id domain.OperationID) error {
+	return s.tx(ctx, func(q querier) error {
+		if _, err := q.open(ctx, id); err != nil {
+			return err
+		}
+		return q.exec(ctx, `UPDATE operations SET imported = 1 WHERE id = ?`, id)
+	})
 }
 
 // deploy makes the installation and its first revision, and binds the enrollment.
@@ -453,12 +476,12 @@ func (s *Store) DeferOperation(ctx context.Context, id domain.OperationID, why d
 }
 
 // FailOperation implements domain.OperationQueue.
-func (s *Store) FailOperation(ctx context.Context, id domain.OperationID, why domain.FailureCode) error {
+func (s *Store) FailOperation(ctx context.Context, id domain.OperationID, why domain.FailureCode, field string) error {
 	return s.tx(ctx, func(q querier) error {
 		if _, err := q.open(ctx, id); err != nil {
 			return err
 		}
-		return q.exec(ctx, `UPDATE operations SET status = ?, failure = ?, attempts = attempts + 1, updated_at = ? WHERE id = ?`,
-			domain.OperationFailed, why, now(), id)
+		return q.exec(ctx, `UPDATE operations SET status = ?, failure = ?, failure_field = ?, attempts = attempts + 1, updated_at = ? WHERE id = ?`,
+			domain.OperationFailed, why, field, now(), id)
 	})
 }

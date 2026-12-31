@@ -67,7 +67,12 @@ func (r *Reconciler) Pass(ctx context.Context) error {
 			record = r.queue.DeferOperation(ctx, op.ID, "")
 		case final:
 			errs = append(errs, fmt.Errorf("operation %s failed: %w", op.ID, err))
-			record = r.queue.FailOperation(ctx, op.ID, code)
+			var about *domain.FieldError
+			field := ""
+			if errors.As(err, &about) {
+				field = about.Field
+			}
+			record = r.queue.FailOperation(ctx, op.ID, code, field)
 		default:
 			errs = append(errs, fmt.Errorf("operation %s: %w", op.ID, err))
 			record = r.queue.DeferOperation(ctx, op.ID, code)
