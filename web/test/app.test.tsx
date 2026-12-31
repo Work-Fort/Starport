@@ -702,6 +702,14 @@ describe('the details of a revision', () => {
 });
 
 describe('the layout', () => {
+  it('uses the full width of the page', async () => {
+    for (const route of ['', WIKI]) {
+      await open(route);
+      expect(el.querySelector('void-page')!.getAttribute('width'), route || '/').toBe('full');
+      unmount(el);
+    }
+  });
+
   /** What people can operate in a row. A closed menu counts as its button. */
   const inline = (row: Element) =>
     [...row.querySelectorAll('void-button, void-switch, void-input, void-select, void-dropdown-menu-item, a')].filter((c) => !c.closest('void-dropdown-menu-content'));
