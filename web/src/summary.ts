@@ -61,11 +61,22 @@ export const databaseOf = (i: Installation, status?: InstallationStatus): Manage
 
 export const major = (db: ManagedDatabase): string => db.engineVersion.split('.')[0]!;
 
+/** A state that is a part of a whole. */
+export interface Share extends Named {
+  value: number;
+  max: number;
+}
+
 /** "2 of 3 healthy", in the color of the worst. */
-export function healthy(components: readonly ComponentStatus[]): Named {
+export function healthy(components: readonly ComponentStatus[]): Share {
   const well = components.filter((c) => c.health === ComponentHealth.HEALTHY).length;
   const bad = components.some((c) => c.health === ComponentHealth.UNHEALTHY || c.secretsMissing);
-  return { label: `${well} of ${components.length} healthy`, color: bad ? 'error' : well === components.length ? 'success' : 'default' };
+  return {
+    label: `${well} of ${components.length} healthy`,
+    color: bad ? 'error' : well === components.length ? 'success' : 'default',
+    value: well,
+    max: components.length,
+  };
 }
 
 export interface Counts {

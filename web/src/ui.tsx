@@ -7,6 +7,7 @@ import { APIError, type Page, type PageRequest } from './client';
 import { on } from './events';
 import { short, UNKNOWN, type Color, type Named } from './format';
 import { createQuery, type Answer } from './query';
+import type { Share } from './summary';
 
 export type { Color };
 
@@ -414,6 +415,11 @@ export function State(props: { is: Named }) {
       {props.is.label}
     </void-state>
   );
+}
+
+/** How much of a whole is well, as a thin bar. Its words are next to it, in a `State`. */
+export function Bar(props: { is: Share }) {
+  return <void-progress size="sm" color={props.is.color} prop:value={props.is.value} prop:max={props.is.max} aria-label={props.is.label} />;
 }
 
 /** An ID or digest, cut short; the whole is its title. */

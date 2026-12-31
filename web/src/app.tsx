@@ -42,7 +42,7 @@ export function App(props: { client: Client; fort?: string; route?: string }) {
   };
   return (
     <NavContext value={nav}>
-      <void-page width="wide">
+      <void-page width="full">
         <Show when={shown()} keyed fallback={<Installations client={props.client} />}>
           {(key: string) => {
             const [project, id] = JSON.parse(key) as [string, string];
