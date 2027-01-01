@@ -7,6 +7,11 @@ import { mount, unmount } from '../src/index';
 
 // What jsdom lacks of the form controls, which these tests don't use.
 Object.assign(ElementInternals.prototype, { setFormValue() {}, setValidity() {} });
+// jsdom hides a closed popover, and can't open one. It gives no focus to what is hidden.
+Object.assign(HTMLElement.prototype, {
+  showPopover(this: HTMLElement) { this.style.display = 'block'; },
+  hidePopover(this: HTMLElement) { this.style.display = ''; },
+});
 
 const files = import.meta.glob<any>('../public/**/*.json', { eager: true, import: 'default' });
 const { fixtures } = files['../public/mfe-verify.json'] as { fixtures: { path: string; file: string }[] };
