@@ -178,7 +178,7 @@ export function Choice(props: { label: string; value: string; options: readonly 
 /** What went wrong, for people. */
 export function problem(err: unknown): string {
   if (!(err instanceof APIError)) return err instanceof Error ? err.message : String(err);
-  if (err.status === 0) return "Starport can't be reached. Try again.";
+  if (err.status === 0) return "Apps can't be reached. Try again.";
   switch (err.code) {
     case StarportErrorCode.STALE_GENERATION:
       return 'The installation changed. Close this, check it and try again.';
@@ -237,7 +237,7 @@ export function trouble(error: APIError | undefined): string {
     case 404:
       return 'Not found';
     default:
-      return error?.unreachable ? 'Starport is unreachable' : 'Something went wrong';
+      return error?.unreachable ? 'Apps is unreachable' : 'Something went wrong';
   }
 }
 
