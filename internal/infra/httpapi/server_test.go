@@ -53,7 +53,7 @@ func TestHealth(t *testing.T) {
 
 func TestManifestKeepsTheContract(t *testing.T) {
 	body := get(nil, "GET", "/ui/health").Body
-	for _, want := range []string{`"label":"Starport"`, `"icon":"rocket"`} {
+	for _, want := range []string{`"label":"Apps"`, `"icon":"rocket"`} {
 		if !strings.Contains(body.String(), want) {
 			t.Errorf("no %s in %s", want, body)
 		}

@@ -35,7 +35,7 @@ import { createQuery } from './query';
 import type { AppRef } from './route';
 import { ActionDialog, Beside, Blocked, Button, Choice, Dots, JSONDetails, Lines, Loading, Notice, PAGE_SIZE, Pages, Short, Table, Text, Trouble, Warning } from './ui';
 
-const REPOSITORY = "Factory repository ID where Starport will store this app's image (for example, img_...).";
+const REPOSITORY = "Container Images repository ID where Apps will store this app's image (for example, img_...).";
 const BLOCKED = "Can't install this app yet";
 /** For what the catalog leaves out. */
 const NONE = 'None';
@@ -566,7 +566,7 @@ function InstallDialog(props: { client: Client; app: App; projects: string[]; ac
       <Choice label="Project" value={project()} options={props.projects.map((id) => ({ value: id, label: id }))} onChange={setProject} />
       <Text label="Slug" value={inputs().slug} onInput={(slug) => change({ slug })} required />
       <Text label="Display name" value={inputs().displayName} onInput={(displayName) => change({ displayName })} required />
-      <Text label="Factory repository" value={inputs().repository} onInput={(repository) => change({ repository })} helper={REPOSITORY} required />
+      <Text label="Container Images repository" value={inputs().repository} onInput={(repository) => change({ repository })} helper={REPOSITORY} required />
       <Show when={several}>
         <Choice
           label="Platform"

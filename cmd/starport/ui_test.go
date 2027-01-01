@@ -38,7 +38,7 @@ func TestEmbeddedUI(t *testing.T) {
 		var m obj
 		must(s.T, json.Unmarshal(w.Body.Bytes(), &m))
 		if hash, _ := m["ui_hash"].(string); w.Code != 200 || m["ui"] != true || len(hash) != 16 || m["name"] != "starport" ||
-			m["label"] != "Starport" || m["route"] != "/starport" || m["display"] != "nav" || m["icon"] != "rocket" {
+			m["label"] != "Apps" || m["route"] != "/starport" || m["display"] != "nav" || m["icon"] != "rocket" {
 			s.Errorf("manifest: %d %v", w.Code, m)
 		}
 		w = httptest.NewRecorder()

@@ -114,7 +114,7 @@ afterEach(() => {
 
 describe('the module', () => {
   it('says the same as /ui/health', () => {
-    expect(manifest).toEqual({ name: 'starport', label: 'Starport', route: '/starport', display: 'nav', icon: 'rocket' });
+    expect(manifest).toEqual({ name: 'starport', label: 'Apps', route: '/starport', display: 'nav', icon: 'rocket' });
   });
 
   it('leaves nothing behind', async () => {
@@ -315,11 +315,11 @@ describe('the installations', () => {
   it('say when a status is missing', async () => {
     instead = ({ path }) => (path === `${WIKI}/status` ? [503, {}] : undefined);
     await open();
-    expect(text()).toContain('Starport is unreachable');
+    expect(text()).toContain('Apps is unreachable');
     expect(card('Team wiki').textContent).toContain('Running');
     instead = () => undefined;
     await press('Try again');
-    expect(text()).not.toContain('Starport is unreachable');
+    expect(text()).not.toContain('Apps is unreachable');
     expect(facts(card('Team wiki')).Components).toContain('2 of 2 healthy');
   });
 
@@ -587,7 +587,7 @@ describe('New installation', () => {
     await press('New installation');
     expect(dialog()!.querySelector('void-dialog-title')!.textContent).toBe('New installation');
     expect([...dialog()!.querySelectorAll('void-field')].map((f) => f.getAttribute('label'))).toEqual(['Project', 'Slug', 'Display name', 'Release spec (JSON)']);
-    expect(helper('Release spec (JSON)')).toBe('Paste a Starport release specification.');
+    expect(helper('Release spec (JSON)')).toBe('Paste an app release specification.');
     expect(confirm().textContent).toBe('Create');
     await fill('Slug', 'notes');
     await fill('Release spec (JSON)', JSON.stringify(RELEASE));
@@ -834,7 +834,7 @@ describe('the errors', () => {
     [403, 'Access denied'],
     [404, 'Not found'],
     [400, 'Something went wrong'],
-    [503, 'Starport is unreachable'],
+    [503, 'Apps is unreachable'],
   ])('with status %i are titled %s', async (status, title) => {
     instead = () => [status, {}];
     await open();

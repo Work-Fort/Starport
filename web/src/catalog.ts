@@ -151,8 +151,8 @@ export function obstacles(e: CatalogApp): string[] {
     if (optional(v)) continue;
     out.push(
       v.kind === 'bind'
-        ? `The app needs a directory of the host at ${v.mountPath} (volume ${v.name}), which Starport can't give it.`
-        : `The app needs a volume at ${v.mountPath} (volume ${v.name}), which Starport can't give it yet.`,
+        ? `The app needs a host directory at ${v.mountPath} (volume ${v.name}), which Apps can't provide.`
+        : `The app needs a volume at ${v.mountPath} (volume ${v.name}), which Apps can't provide yet.`,
     );
   }
   if (port < 1 || port > 65535) out.push('The catalog has no valid port for the app.');
@@ -176,7 +176,7 @@ export function plan({ source, entry: e }: App, given: Inputs): { request: Creat
   const [slug, displayName, repository] = [given.slug.trim(), given.displayName.trim(), given.repository.trim()];
   if (!slug) need('Slug');
   if (!displayName) need('Display name');
-  if (!repository) need('Factory repository');
+  if (!repository) need('Container Images repository');
 
   const release = e.releaseArtifacts;
   const names = platforms(e);

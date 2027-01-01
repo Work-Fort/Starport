@@ -78,7 +78,7 @@ async function open(route: string) {
 }
 /** Enters all that the wiki needs. */
 async function complete() {
-  await fill('Factory repository', 'img_1');
+  await fill('Container Images repository', 'img_1');
   await pick('Platform', 'linux/arm64');
   await fill('ISSUER', 'https://id.example');
   await fill('Secret ID', 'sec_wiki');
@@ -299,7 +299,7 @@ describe('Install', () => {
     await submit();
     expect(alerts(dialog()!)).toEqual(["Can't install this app yet"]);
     const said = alert("Can't install this app yet")!.textContent;
-    for (const what of ['Slug is needed.', 'Factory repository is needed.', 'Platform is needed.', 'ISSUER is needed', 'The app needs the secret SIGNING_KEY.']) expect(said).toContain(what);
+    for (const what of ['Slug is needed.', 'Container Images repository is needed.', 'Platform is needed.', 'ISSUER is needed', 'The app needs the secret SIGNING_KEY.']) expect(said).toContain(what);
     await fill('Slug', 'wiki');
     await complete();
     await fill('UID', 'root');
@@ -314,7 +314,7 @@ describe('Install', () => {
     const helper = (label: string) => field(label).querySelector('void-field-helper')!.textContent;
     expect(helper('ISSUER')).toBe("Who signs people in. Enter your Fort's value (replaces ${WORKFORT_OIDC_ISSUER}).");
     expect((field('ISSUER').querySelector('void-input') as unknown as { value: string }).value).toBe('');
-    expect(helper('Factory repository')).toBe("Factory repository ID where Starport will store this app's image (for example, img_...).");
+    expect(helper('Container Images repository')).toBe("Container Images repository ID where Apps will store this app's image (for example, img_...).");
     expect(field('Platform').querySelector('option')!.textContent).toBe('Choose a platform');
     expect([...dialog()!.querySelectorAll('void-collapsible-trigger')].map((c) => c.textContent)).toEqual(['File options', 'Resources', 'Show release spec']);
     expect(button('Cancel')!.getAttribute('variant')).toBe('outline');
@@ -328,12 +328,12 @@ describe('Install', () => {
   });
 
   it.each([
-    ['data', { name: 'data', mount_path: '/data', kind: 'data' }],
-    ['a directory', { name: 'data', mount_path: '/data', kind: 'bind' }],
-  ])('refuses an app that needs %s, before anything is sent', async (_, volume) => {
+    ['data', { name: 'data', mount_path: '/data', kind: 'data' }, "The app needs a volume at /data (volume data), which Apps can't provide yet."],
+    ['a directory', { name: 'data', mount_path: '/data', kind: 'bind' }, "The app needs a host directory at /data (volume data), which Apps can't provide."],
+  ])('refuses an app that needs %s, before anything is sent', async (_, volume, why) => {
     publish(wiki({}, { volumes: [volume] }));
     await open(PAGE);
-    expect(alert("Can't install this app yet")!.textContent).toContain('/data');
+    expect(alert("Can't install this app yet")!.textContent).toContain(why);
     expect(alert("Can't install this app yet")!.querySelector('void-alert-title svg')).not.toBeNull();
     expect(button('Install')!.disabled).toBe(true);
     await press('Install');

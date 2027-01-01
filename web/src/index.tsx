@@ -14,7 +14,7 @@ export interface MountProps {
 /** The same as in the service's /ui/health. */
 export const manifest = {
   name: 'starport',
-  label: 'Starport',
+  label: 'Apps',
   route: '/starport',
   display: 'nav',
   icon: 'rocket',

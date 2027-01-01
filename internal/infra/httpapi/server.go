@@ -96,7 +96,7 @@ func (a *API) manifest(w http.ResponseWriter, r *http.Request, hash string) {
 		code, status = http.StatusServiceUnavailable, "unhealthy"
 	}
 	m := &commonv1.ServiceManifest{
-		Name: "starport", Label: "Starport", Route: "/starport", Display: "nav", Icon: "rocket",
+		Name: "starport", Label: "Apps", Route: "/starport", Display: "nav", Icon: "rocket",
 		Version: &a.Version, Status: &status,
 	}
 	if hash != "" {

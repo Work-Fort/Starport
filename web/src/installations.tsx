@@ -239,7 +239,7 @@ function NewDialog(props: {
       <Choice label="Project" value={project()} options={props.projects.map((id) => ({ value: id, label: id }))} onChange={setProject} />
       <Text label="Slug" value={slug()} onInput={setSlug} required />
       <Text label="Display name" value={name()} onInput={setName} required />
-      <JSONText label="Release spec (JSON)" helper="Paste a Starport release specification." value={release()} onInput={setRelease} />
+      <JSONText label="Release spec (JSON)" helper="Paste an app release specification." value={release()} onInput={setRelease} />
     </ActionDialog>
   );
 }
