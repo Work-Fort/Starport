@@ -482,11 +482,14 @@ drive of its own. `app.Worker` runs it on Nexus and `app.Tasks` takes requests:
   port. Nexus gets the password as a file with each start, and PostgreSQL reads it
   from there. The role of the app is never a superuser, and the superuser has no
   password and can't sign in over the network.
-- **Its own image:** a release has to name `ghcr.io/work-fort/starport-postgres:17` or
-  `:18`, or a copy of it in Factory. That is the official Debian image with the entrypoint
-  `starport-pg`. It sets the password over the local socket before PostgreSQL listens on
-  the network, so Starport never runs a command in a VM. The official image alone doesn't
-  become ready.
+- **Its own image:** a release has to name `ghcr.io/work-fort/starport-postgres:18` or
+  `:19`, or a copy of it in Factory. 17 still runs, but gets no new images. That is the
+  official Debian image with the entrypoint `starport-pg`. It sets the password over the
+  local socket before PostgreSQL listens on the network, so Starport never runs a
+  command in a VM. The official image alone doesn't become ready.
+- **From Debian bookworm to trixie:** the images are on trixie now, whose C library sorts
+  text by newer rules. For a database of 18 that an image on bookworm made, its owner has
+  to run `REINDEX DATABASE` and then `ALTER DATABASE ... REFRESH COLLATION VERSION` once.
 - **Observed, not restarted:** the VM says over HTTP, on port 15432 (15433 if PostgreSQL
   has that one), that this instance is ready. Starport replaces an instance that has
   ended. Nexus must not restart one by itself, so it has to support `observe_only` in
