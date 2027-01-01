@@ -13,6 +13,10 @@ import (
 // roleSyntax needs no quoting in SQL or in a shell.
 var roleSyntax = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
 
+// engineVersions are the major versions that a release can ask for. 17 has no new
+// images, but databases that have it keep running.
+var engineVersions = []string{"17", "18", "19"}
+
 // DatabaseID is the immutable ID of a managed database. It outlives revisions,
 // restores and the installation.
 type DatabaseID string
@@ -91,7 +95,7 @@ func (d DatabaseSpec) Normalize() (DatabaseSpec, error) {
 		field string
 		ok    bool
 	}{
-		{"engine_version", d.EngineVersion == "17" || d.EngineVersion == "18"},
+		{"engine_version", slices.Contains(engineVersions, d.EngineVersion)},
 		{"storage_gib", d.StorageGiB > 0},
 		{"private_port", d.Port > 0 && d.Port <= 65535},
 		{"role_name", roleSyntax.MatchString(d.Role) && d.Role != "postgres" && !strings.HasPrefix(d.Role, "pg_")},

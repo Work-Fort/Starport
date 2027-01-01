@@ -95,7 +95,7 @@ setup "rm /secrets/database-password"
 start serve drive
 [ "$(ended)" != 0 ] || fail "it starts without a password"
 
-# No drive: the image of 18 declares a volume there, so docker always mounts one.
+# No drive: from 18 on the image declares a volume there, so docker always mounts one.
 if [ "$major" = 17 ]; then
   password third-password
   docker rm -fv "$id" >/dev/null
