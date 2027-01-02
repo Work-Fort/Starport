@@ -27,7 +27,7 @@ func (v Visibility) Resolve() (Visibility, error) {
 	case VisibilityUnspecified, VisibilityInternalPrivate:
 		return VisibilityInternalPrivate, nil
 	case VisibilityExternalPublic:
-		return "", fmt.Errorf("visibility %q: %w", string(v), ErrExposureUnsupported)
+		return VisibilityExternalPublic, nil
 	}
 	return "", fmt.Errorf("visibility %q is %w", string(v), ErrInvalid)
 }
@@ -120,8 +120,12 @@ type IngressSlot struct {
 	RouteID        string         `json:"pylon_route_id"`
 	EndpointID     string         `json:"pylon_endpoint_id"`
 	Host           string         `json:"host"`
-	Listener       Listener       `json:"listener"`
-	Access         Access         `json:"access"`
+	// Visibility is the only one that an intent for the slot may have. Without one the
+	// slot is private. A public slot has a private listener too: the public reaches it
+	// through an edge proxy or a tunnel.
+	Visibility Visibility `json:"visibility,omitempty"`
+	Listener   Listener   `json:"listener"`
+	Access     Access     `json:"access"`
 	// ProxySources are the addresses that Pylon connects from. Nothing else may
 	// reach a published port.
 	ProxySources []string `json:"proxy_sources"`
@@ -132,6 +136,17 @@ type IngressSlot struct {
 // carrierNAT is not public, and private overlay networks use it.
 var carrierNAT = netip.MustParsePrefix("100.64.0.0/10")
 
+// Exposes reports whether the slot is for intents with exactly this visibility. One that
+// isn't known fits nothing, on either side.
+func (s IngressSlot) Exposes(v Visibility) bool {
+	approved, err := s.Visibility.Resolve()
+	if err != nil {
+		return false
+	}
+	asked, err := v.Resolve()
+	return err == nil && asked == approved
+}
+
 // Validate refuses slots that aren't one exact private HTTPS listener.
 func (s IngressSlot) Validate() error {
 	for _, f := range []struct{ name, value string }{
@@ -141,6 +156,9 @@ func (s IngressSlot) Validate() error {
 		if f.value == "" {
 			return fmt.Errorf("an empty %s is %w", f.name, ErrInvalid)
 		}
+	}
+	if _, err := s.Visibility.Resolve(); err != nil {
+		return err
 	}
 	if s.Listener.Protocol != ProtocolHTTPS || s.Listener.Port < 1 || s.Listener.Port > 65535 {
 		return fmt.Errorf("a listener other than https on a port is %w", ErrInvalid)
@@ -315,7 +333,7 @@ func (s IngressSlot) Check(in IngressIntent, r Route, e Endpoint, to Address) (V
 	// Pylon only verifies the app if the route itself says HTTPS.
 	identity := s.ServerName == "" || r.UpstreamServerName == s.ServerName && r.UpstreamCASource == s.CASource &&
 		r.UpstreamHTTPS && to.Protocol == ProtocolHTTPS
-	ok := s.Owns(e) && !e.Disabled &&
+	ok := s.Exposes(in.Visibility) && s.Owns(e) && !e.Disabled &&
 		r.ID == s.RouteID && r.ProjectID == s.ProjectID && r.EndpointID == s.EndpointID && r.Host == s.Host && r.PathPrefix == "/" &&
 		(r.State == RouteActive || r.State == RoutePending) &&
 		v.PrivateListener && v.AccessPolicy && identity &&

@@ -241,13 +241,26 @@ For a [certificate](#certificates-for-apps), an ingress slot also has:
   can read it.
 - The slot's front port must be `https`. Roll out again after a change of these fields.
 
+<a id="public-ingress"></a>
+An ingress slot is private. For an app that the public may reach, an operator sets its
+`visibility` to `external_public`; without it, it is `internal_private`.
+
+- Whoever rolls out or rolls back to a release with a public ingress needs
+  `starport:publish_external` as well as `starport:write`. No other permission includes it.
+- The `visibility` of the ingress in the release must be that of the slot, in both
+  directions. Otherwise the request is refused (`422`). A release without one is private.
+- After a change of the slot's `visibility`, traffic is withdrawn until a release with the same one
+  is rolled out.
+- All else about the slot stays as it is. Its listener is private, with HTTPS: the public
+  comes through an edge proxy or a tunnel that leads there, which Starport doesn't set up.
+
 A `principal` is `user:<sub>`, the subject of a token of `oidc-issuer`, `oidc:<namespace>:<sub>`,
 that of one of [another issuer](#more-issuers), or `mtls:<name>`, the name in a client
 certificate. A document with any other is refused.
 
 The grants are `starport:read`, `starport:write` and `starport:admin`, of which each
 includes the one before, and on their own `starport:run_job` for ad hoc jobs and
-`starport:publish_external` to ask for a public ingress, which isn't supported yet.
+`starport:publish_external` to ask for a [public ingress](#public-ingress).
 
 Nexus pulls the images itself, with its own access to the registry. Its policy must
 let Starport's principal run them (`image_scope`).

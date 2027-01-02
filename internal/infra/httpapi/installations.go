@@ -270,7 +270,7 @@ func refuse(w http.ResponseWriter, err error) {
 	case errors.Is(err, domain.ErrNotAutomatic):
 		set(http.StatusUnprocessableEntity, starportv1.StarportErrorCode_STARPORT_ERROR_CODE_MIGRATION_NOT_AUTOMATIC, "Starport doesn't run such a migration or upgrade.")
 	case errors.Is(err, domain.ErrExposureUnsupported):
-		set(http.StatusUnprocessableEntity, starportv1.StarportErrorCode_STARPORT_ERROR_CODE_EXPOSURE_UNSUPPORTED, "Only a private ingress is supported.")
+		set(http.StatusUnprocessableEntity, starportv1.StarportErrorCode_STARPORT_ERROR_CODE_EXPOSURE_UNSUPPORTED, "The ingress slot isn't approved for this visibility.")
 	case errors.Is(err, domain.ErrNotReady):
 		set(http.StatusServiceUnavailable, starportv1.StarportErrorCode_STARPORT_ERROR_CODE_UNAVAILABLE, "The database isn't ready yet. Try again later.")
 		w.Header().Set("Retry-After", "5")

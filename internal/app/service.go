@@ -239,13 +239,17 @@ func (s *Service) approve(ctx context.Context, c domain.Change, e domain.Enrollm
 	}
 	for i, in := range r.Ingress {
 		field := fmt.Sprintf("release.ingress[%d]", i)
-		if _, ok := e.Slot(in.Slot); !ok && in.Slot != "" {
+		slot, ok := e.Slot(in.Slot)
+		if !ok && in.Slot != "" {
 			return &domain.FieldError{Field: field + ".ingress_slot", Problem: "it isn't approved for the installation", Kind: domain.ErrPermissionDenied}
 		}
 		if in.Visibility == domain.VisibilityExternalPublic {
 			if err := s.authorize(ctx, c.Caller, c.ProjectID, c.Installation, domain.PermissionPublishExternal); err != nil {
 				return err
 			}
+		}
+		if _, err := in.Visibility.Resolve(); ok && err == nil && !slot.Exposes(in.Visibility) { // an unknown one is refused as invalid later
+			return &domain.FieldError{Field: field + ".visibility", Problem: "the ingress slot isn't approved for this visibility", Kind: domain.ErrExposureUnsupported}
 		}
 	}
 	if m := r.Migration; m != nil && m.Image.Check("") == nil && r.Compatibility.CheckAutomatic() == nil { // otherwise it is refused as invalid later

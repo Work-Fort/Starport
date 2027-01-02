@@ -19,7 +19,7 @@ var (
 const (
 	slotColumns = `installation_id, name, project_id, endpoint_source, route_id, endpoint_id, host, listener_scope, listener_address,
 		listener_protocol, listener_port, access_mode, policy_ref, required_role_id, proxy_sources, updated_at,
-		upstream_tls_server_name, upstream_tls_ca_source, upstream_tls_issuer_profile`
+		upstream_tls_server_name, upstream_tls_ca_source, upstream_tls_issuer_profile, visibility`
 	bindingColumns = `installation_id, slot, generation, intent, state, route_id, endpoint_id, host, revision_id, verified,
 		route_revision, endpoint_revision, verified_at`
 	targetColumns = `protocol, host, port, revision_id, node, workload_id, endpoint_name, intent, active`
@@ -32,7 +32,7 @@ func scanSlot(scan func(...any) error) (s domain.IngressSlot, err error) {
 	if err := scan(&s.InstallationID, &s.Name, &s.ProjectID, &s.EndpointSource, &s.RouteID, &s.EndpointID, &s.Host,
 		&s.Listener.Scope, &s.Listener.Address, &s.Listener.Protocol, &s.Listener.Port,
 		&s.Access.Mode, &s.Access.PolicyRef, &s.Access.RequiredRoleID, &sources, &updated,
-		&s.ServerName, &s.CASource, &s.IssuerProfile); err != nil {
+		&s.ServerName, &s.CASource, &s.IssuerProfile, &s.Visibility); err != nil {
 		return s, notFound(err)
 	}
 	return s, json.Unmarshal([]byte(sources), &s.ProxySources)
@@ -81,6 +81,10 @@ func (q querier) approveSlot(ctx context.Context, slot domain.IngressSlot) (err 
 	if err := slot.Validate(); err != nil {
 		return err
 	}
+	visibility, err := slot.Visibility.Resolve()
+	if err != nil {
+		return err
+	}
 	sources, err := json.Marshal(slot.ProxySources)
 	if err != nil {
 		return err
@@ -114,18 +118,18 @@ func (q querier) approveSlot(ctx context.Context, slot domain.IngressSlot) (err 
 			return fmt.Errorf("a slot in use, with another route or endpoint, %w", domain.ErrConflict)
 		}
 	}
-	return q.exec(ctx, `INSERT INTO ingress_slots (`+slotColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	return q.exec(ctx, `INSERT INTO ingress_slots (`+slotColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (installation_id, name) DO UPDATE SET project_id = excluded.project_id, endpoint_source = excluded.endpoint_source,
 		route_id = excluded.route_id, endpoint_id = excluded.endpoint_id, host = excluded.host, listener_scope = excluded.listener_scope,
 		listener_address = excluded.listener_address, listener_protocol = excluded.listener_protocol, listener_port = excluded.listener_port,
 		access_mode = excluded.access_mode, policy_ref = excluded.policy_ref, required_role_id = excluded.required_role_id,
 		proxy_sources = excluded.proxy_sources, updated_at = excluded.updated_at,
 		upstream_tls_server_name = excluded.upstream_tls_server_name, upstream_tls_ca_source = excluded.upstream_tls_ca_source,
-		upstream_tls_issuer_profile = excluded.upstream_tls_issuer_profile`,
+		upstream_tls_issuer_profile = excluded.upstream_tls_issuer_profile, visibility = excluded.visibility`,
 		slot.InstallationID, slot.Name, slot.ProjectID, slot.EndpointSource, slot.RouteID, slot.EndpointID, slot.Host,
 		slot.Listener.Scope, slot.Listener.Address, slot.Listener.Protocol, slot.Listener.Port,
 		slot.Access.Mode, slot.Access.PolicyRef, slot.Access.RequiredRoleID, string(sources), now(),
-		slot.ServerName, slot.CASource, slot.IssuerProfile)
+		slot.ServerName, slot.CASource, slot.IssuerProfile, visibility)
 }
 
 // IngressSlot implements domain.IngressStore.
