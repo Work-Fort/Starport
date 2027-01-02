@@ -28,6 +28,7 @@ curl http://127.0.0.1:17500/v1/health   # {"ok":true}
 | `container-registry-credential` | | name of the [credential](#secrets), `<user>:<password>`, that the engine pulls images with; without it it pulls as nobody |
 | `oidc-issuer`, `oidc-audience` | | who issues the tokens of callers, and for whom; without them the API answers `503` |
 | `oidc-jwks-url`, `oidc-ca-cert` | | the issuer's keys, if discovery doesn't find them, and its certificate authority |
+| `oidc-extra-issuers` | | [more issuers](#more-issuers), whose callers are kept apart from those of `oidc-issuer` |
 | `mtls-addr` | | a second address, `host:port`, for callers with a [client certificate](#client-certificates) |
 | `mtls-cert`, `mtls-key` | | PEM files with the server certificate of that listener and its key |
 | `mtls-client-ca` | | PEM file with the certificate authorities of the callers; no others are trusted |
@@ -79,6 +80,34 @@ other.
 
 Managed databases, backups, jobs, ingress and certificates for apps need Nexus. A release that
 asks for one is refused with `400`, and the daemon doesn't start with `upstream-ca-url`.
+
+### More issuers
+
+`oidc-extra-issuers` names more issuers of tokens, for example one for testers or for short-lived
+workers. It needs `oidc-issuer`. It is a list in the config file, or the same list as JSON in
+`STARPORT_OIDC_EXTRA_ISSUERS` or `--oidc-extra-issuers`:
+
+```yaml
+oidc-extra-issuers:
+  - issuer: https://testers.example
+    audiences: [starport]
+    namespace: testers
+    jwks_url: https://testers.example/keys  # optional: else found by discovery
+    ca_cert: /etc/starport/testers-ca.pem   # optional
+```
+
+The caller is `oidc:<namespace>:<sub>`. That of `oidc-issuer` stays `user:<sub>`, so neither can
+pass for the other, whatever is in the subject. A namespace has only `a-z`, `0-9` and `-`, and
+doesn't begin with `-`. The daemon doesn't start if two entries have the same issuer or
+namespace, or if one has a field that it doesn't know.
+
+- **Never give a namespace to another issuer while grants name it.** They would then count for
+  whoever has the same subject there. Remove the `grants` and `secret_grants` of the namespace
+  first, or choose a new one.
+- **Each issuer is on its own.** The `iss` of a token says which one checks it, and only with its own
+  keys and authorities. The keys are only in memory. If an issuer can't be reached, callers of
+  the others don't notice.
+- **Nobody may do anything without a grant,** nor use a secret without a `secret_grants` entry.
 
 ### Client certificates
 
@@ -212,8 +241,9 @@ For a [certificate](#certificates-for-apps), an ingress slot also has:
   can read it.
 - The slot's front port must be `https`. Roll out again after a change of these fields.
 
-A `principal` is `user:<sub>`, the subject of a token, or `mtls:<name>`, the name in a
-client certificate.
+A `principal` is `user:<sub>`, the subject of a token of `oidc-issuer`, `oidc:<namespace>:<sub>`,
+that of one of [another issuer](#more-issuers), or `mtls:<name>`, the name in a client
+certificate. A document with any other is refused.
 
 The grants are `starport:read`, `starport:write` and `starport:admin`, of which each
 includes the one before, and on their own `starport:run_job` for ad hoc jobs and

@@ -65,13 +65,16 @@ func TestCloudModeZeroHostDisk(t *testing.T) {
 			limit = "ulimit -f 0"
 		}
 		url, token := issuer(t, "ann")
+		extraURL, extraToken := issuer(t, "ann")
+		extra, err := json.Marshal([]obj{{"issuer": extraURL, "jwks_url": extraURL, "audiences": []string{"starport"}, "namespace": "testers"}})
+		must(t, err)
 		host, port := freeAddr(t)
 		self, err := os.Executable()
 		must(t, err)
 		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, "/bin/sh", "-c", limit+` && exec "$0" "$@"`, self, "daemon", "--bind", host, "--port", port,
-			"--db", w.db, "--secrets-dir", w.dir, "--oidc-issuer", url, "--oidc-jwks-url", url, "--oidc-audience", "starport")
+			"--db", w.db, "--secrets-dir", w.dir, "--oidc-issuer", url, "--oidc-jwks-url", url, "--oidc-audience", "starport", "--oidc-extra-issuers", string(extra))
 		cmd.Env, cmd.Dir, cmd.Stderr = append(os.Environ(), env...), w.dir, t.Output()
 		must(t, w.store.Close()) // only the daemon has it
 		must(t, cmd.Start())
@@ -109,14 +112,19 @@ func TestCloudModeZeroHostDisk(t *testing.T) {
 		until("health", func() bool { return status("http://"+net.JoinHostPort(host, port)+"/v1/health") == 200 })
 
 		const projects, installations = "/api/v1/projects", "/api/v1/projects/prj_a/installations"
-		until("sign-in", func() bool { // it gets the keys of the issuer meanwhile
-			r, err := http.NewRequestWithContext(ctx, "GET", "http://"+net.JoinHostPort(host, port)+projects, nil)
-			must(t, err)
-			r.Header.Set("Authorization", "Bearer "+token)
-			res, err := http.DefaultClient.Do(r)
-			must(t, err)
-			return res.Body.Close() == nil && res.StatusCode == 200
-		})
+		for _, token := range []string{token, extraToken} {
+			until("sign-in", func() bool { // it gets the keys of the issuer meanwhile
+				r, err := http.NewRequestWithContext(ctx, "GET", "http://"+net.JoinHostPort(host, port)+projects, nil)
+				must(t, err)
+				r.Header.Set("Authorization", "Bearer "+token)
+				res, err := http.DefaultClient.Do(r)
+				must(t, err)
+				return res.Body.Close() == nil && res.StatusCode == 200
+			})
+		}
+		if out := api(200, extraToken, "GET", projects, nil); out["principal"] != "oidc:testers:ann" || strings.Contains(fmt.Sprint(out), "prj_a") {
+			t.Errorf("the projects of the extra issuer's caller are %v", out)
+		}
 		api(401, token+"x", "GET", projects, nil)
 		if out := api(200, token, "GET", projects, nil); !strings.Contains(fmt.Sprint(out), "prj_a") {
 			t.Errorf("the projects are %v", out)

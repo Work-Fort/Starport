@@ -34,7 +34,7 @@ func jobJSON() string { return strings.Replace(jobFile, "DIGEST", strings.Repeat
 // the secret of the releases. All but the blind may read.
 func (s *served) writers() {
 	s.Helper()
-	secrets := []domain.SecretGrant{{Principal: "admin", Ref: "sec_db"}}
+	secrets := []domain.SecretGrant{{Principal: "user:admin", Ref: "sec_db"}}
 	for name, p := range map[string]domain.Permission{"writer": domain.PermissionWrite, "boss": domain.PermissionAdmin, "jobber": domain.PermissionRunJob, "blind": domain.PermissionRunJob} {
 		secrets = append(secrets, domain.SecretGrant{Principal: domain.Principal("user:" + name), Ref: "sec_db"}, domain.SecretGrant{Principal: domain.Principal("mtls:" + name), Ref: "sec_db"})
 		for _, project := range []string{"prj_1", "prj_3"} {

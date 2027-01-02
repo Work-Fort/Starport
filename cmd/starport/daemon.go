@@ -84,8 +84,13 @@ func runDaemon(ctx context.Context, cfg *config.Config) (err error) {
 	defer background.Wait()
 	defer stop()
 	if cfg.OIDC.Issuer != "" {
-		tokens, err := oidc.New(oidc.Config{Issuer: cfg.OIDC.Issuer, JWKSURL: cfg.OIDC.JWKSURL, Audiences: cfg.OIDC.Audiences,
-			CACertFile: cfg.OIDC.CACertFile, CheckURL: domain.CheckURL})
+		issuers := []oidc.Config{{Issuer: cfg.OIDC.Issuer, JWKSURL: cfg.OIDC.JWKSURL, Audiences: cfg.OIDC.Audiences,
+			CACertFile: cfg.OIDC.CACertFile, CheckURL: domain.CheckURL}}
+		for _, e := range cfg.OIDC.Extra {
+			issuers = append(issuers, oidc.Config{Issuer: e.Issuer, JWKSURL: e.JWKSURL, Audiences: e.Audiences,
+				CACertFile: e.CACertFile, CheckURL: domain.CheckURL, Namespace: e.Namespace})
+		}
+		tokens, err := oidc.NewIssuers(issuers...)
 		if err != nil {
 			return err
 		}

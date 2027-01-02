@@ -122,18 +122,18 @@ func newWorld(t *testing.T, path string) *world {
 	w.factory.images["repo_migrate@"+digest("d")] = true
 	w.restart()
 	must(t, w.store.ApplyOperator(t.Context(), domain.Operator{Settings: &domain.Settings{FactoryURL: w.factory.url, RegistryHost: "registry.example",
-		NexusURL: url, NexusCredential: "nexus"}, SecretGrants: []domain.SecretGrant{{Principal: "admin", Ref: "sec_db"}, {Principal: "other", Ref: "sec_db"}}}))
+		NexusURL: url, NexusCredential: "nexus"}, SecretGrants: []domain.SecretGrant{{Principal: "user:admin", Ref: "sec_db"}, {Principal: "user:other", Ref: "sec_db"}}}))
 	w.enroll(1, "prj_1")
-	w.allow(domain.Grant{Principal: "admin", ProjectID: "prj_1", Permission: domain.PermissionAdmin},
-		domain.Grant{Principal: "writer", ProjectID: "prj_1", Permission: domain.PermissionWrite},
-		domain.Grant{Principal: "other", ProjectID: "prj_2", Permission: domain.PermissionAdmin},
-		domain.Grant{Principal: "other", ProjectID: "prj_2", Permission: domain.PermissionRunJob})
-	o, err := w.submit("admin", domain.Change{Kind: domain.OperationDeploy, ProjectID: "prj_1"})
+	w.allow(domain.Grant{Principal: "user:admin", ProjectID: "prj_1", Permission: domain.PermissionAdmin},
+		domain.Grant{Principal: "user:writer", ProjectID: "prj_1", Permission: domain.PermissionWrite},
+		domain.Grant{Principal: "user:other", ProjectID: "prj_2", Permission: domain.PermissionAdmin},
+		domain.Grant{Principal: "user:other", ProjectID: "prj_2", Permission: domain.PermissionRunJob})
+	o, err := w.submit("user:admin", domain.Change{Kind: domain.OperationDeploy, ProjectID: "prj_1"})
 	must(t, err)
 	w.id = o.InstallationID
 	w.nexus.networks["net_app"], w.nexus.networks["net_quarantine"] = networksOf("net_app", "net_quarantine", w.id, 1)
-	w.allow(domain.Grant{Principal: "runner", ProjectID: "prj_1", Installation: w.id, Permission: domain.PermissionRead},
-		domain.Grant{Principal: "runner", ProjectID: "prj_1", Installation: w.id, Permission: domain.PermissionRunJob})
+	w.allow(domain.Grant{Principal: "user:runner", ProjectID: "prj_1", Installation: w.id, Permission: domain.PermissionRead},
+		domain.Grant{Principal: "user:runner", ProjectID: "prj_1", Installation: w.id, Permission: domain.PermissionRunJob})
 	return w
 }
 
@@ -246,7 +246,7 @@ func (w *world) finish(id domain.OperationID) domain.Task {
 
 func (w *world) do(n domain.NewTask) domain.Task {
 	w.Helper()
-	task, err := w.request("admin", n)
+	task, err := w.request("user:admin", n)
 	must(w.T, err)
 	if task = w.finish(task.ID); task.State != domain.TaskSucceeded {
 		w.Fatalf("%+v", task)
@@ -332,7 +332,7 @@ func TestNoDatabaseOrJobOnAnOpenNetwork(t *testing.T) {
 					t.Fatal("no database runs on the good one")
 				}
 				w.approve(domain.JobBootstrap)
-				_, err := w.request("runner", domain.NewTask{Kind: domain.OperationJob, Purpose: domain.JobBootstrap, Job: job()})
+				_, err := w.request("user:runner", domain.NewTask{Kind: domain.OperationJob, Purpose: domain.JobBootstrap, Job: job()})
 				must(t, err)
 				w.nexus.networks["net_app"] = network
 				spoil(network, w.nexus.stranger(network))
@@ -367,7 +367,7 @@ func TestARestoreIsCheckedApart(t *testing.T) {
 				default:
 					spoil(network, w.nexus.stranger(network))
 				}
-				task, err := w.request("admin", domain.NewTask{Kind: domain.OperationRestore, BackupID: backup.BackupID, Target: "again"})
+				task, err := w.request("user:admin", domain.NewTask{Kind: domain.OperationRestore, BackupID: backup.BackupID, Target: "again"})
 				must(t, err)
 				before := w.database()
 				fails(t, w.worker.Pass(t.Context()), domain.ErrPermissionDenied)
@@ -395,16 +395,16 @@ func TestRetentionIsTheDefaultAndTheOnlyPolicy(t *testing.T) {
 		_, err := w.store.EnsureDatabase(t.Context(), domain.NewDatabase{InstallationID: w.id, Network: "net_app", Quarantine: "net_quarantine", Spec: deleting})
 		fails(t, err, domain.ErrInvalid)
 
-		_, err = w.submit("writer", domain.Change{Kind: domain.OperationUninstall})
+		_, err = w.submit("user:writer", domain.Change{Kind: domain.OperationUninstall})
 		fails(t, err, domain.ErrPermissionDenied)
-		_, err = w.submit("admin", domain.Change{Kind: domain.OperationUninstall})
+		_, err = w.submit("user:admin", domain.Change{Kind: domain.OperationUninstall})
 		must(t, err)
 		w.restart()
 		w.pass()
 		if w.nexus.one("sp-db").state != "running" {
 			t.Error("the database stopped before the components")
 		}
-		_, err = w.submit("admin", domain.Change{Kind: domain.OperationStart})
+		_, err = w.submit("user:admin", domain.Change{Kind: domain.OperationStart})
 		fails(t, err, domain.ErrUninstalled)
 		w.components()
 		w.restart()
@@ -421,17 +421,17 @@ func TestRetentionIsTheDefaultAndTheOnlyPolicy(t *testing.T) {
 		if d := w.nexus.drive(before.Drive); d == nil || d.vm != "" || w.nexus.one("sp-db") != nil {
 			t.Error("the drive is gone or in use")
 		}
-		_, err = w.request("admin", domain.NewTask{Kind: domain.OperationBackup})
+		_, err = w.request("user:admin", domain.NewTask{Kind: domain.OperationBackup})
 		fails(t, err, domain.ErrUninstalled)
 		w.pass()
 		if w.nexus.one("sp-db") != nil {
 			t.Error("a retained database runs again")
 		}
 		// The slug is free. The new installation gets nothing of the old one.
-		_, err = w.submit("admin", domain.Change{Kind: domain.OperationDeploy, ProjectID: "prj_1"})
+		_, err = w.submit("user:admin", domain.Change{Kind: domain.OperationDeploy, ProjectID: "prj_1"})
 		fails(t, err, domain.ErrPermissionDenied) // the enrollment was for the one before
 		w.enroll(2, "prj_1")
-		again, err := w.submit("admin", domain.Change{Kind: domain.OperationDeploy, ProjectID: "prj_1"})
+		again, err := w.submit("user:admin", domain.Change{Kind: domain.OperationDeploy, ProjectID: "prj_1"})
 		must(t, err)
 		_, err = w.store.Database(t.Context(), again.InstallationID)
 		fails(t, err, domain.ErrNotFound)
@@ -524,15 +524,15 @@ func TestBackupAndRestore(t *testing.T) {
 			{domain.NewTask{BackupID: backup.BackupID, Target: "fresh", StorageGiB: 10}, domain.ErrInvalid},
 		} {
 			c.n.Kind = domain.OperationRestore
-			_, err := w.request("admin", c.n)
+			_, err := w.request("user:admin", c.n)
 			fails(t, err, c.want)
 		}
-		_, err := w.request("writer", domain.NewTask{Kind: domain.OperationRestore, BackupID: backup.BackupID, Target: "fresh"})
+		_, err := w.request("user:writer", domain.NewTask{Kind: domain.OperationRestore, BackupID: backup.BackupID, Target: "fresh"})
 		fails(t, err, domain.ErrPermissionDenied)
 
 		// A fresh drive that fails its check never replaces the one in use.
 		w.nexus.fail = func(mode string) bool { return mode == "verify" }
-		bad, err := w.request("admin", domain.NewTask{Kind: domain.OperationRestore, BackupID: backup.BackupID, Target: "bad"})
+		bad, err := w.request("user:admin", domain.NewTask{Kind: domain.OperationRestore, BackupID: backup.BackupID, Target: "bad"})
 		must(t, err)
 		if bad = w.finish(bad.ID); bad.State != domain.TaskFailed || w.database().Drive != live.Drive || w.database().Writer == 0 {
 			t.Fatalf("%+v, %+v", bad, w.database())
@@ -551,7 +551,7 @@ func TestBackupAndRestore(t *testing.T) {
 		if w.generation() != generation+2 {
 			t.Errorf("generation %d", w.generation())
 		}
-		_, err = w.request("admin", domain.NewTask{Kind: domain.OperationRestore, BackupID: backup.BackupID, Target: "fresh"})
+		_, err = w.request("user:admin", domain.NewTask{Kind: domain.OperationRestore, BackupID: backup.BackupID, Target: "fresh"})
 		fails(t, err, domain.ErrConflict)
 	})
 }
@@ -570,7 +570,7 @@ func TestEveryAnswerCanBeLost(t *testing.T) {
 			w.restart()
 		}
 		run := func(n domain.NewTask) domain.Task {
-			task, err := w.request("admin", n)
+			task, err := w.request("user:admin", n)
 			must(t, err)
 			for range 12 {
 				w.pass()
@@ -609,10 +609,10 @@ func TestRotationOnlyGoesForward(t *testing.T) {
 	each(t, func(t *testing.T, path string) {
 		w := up(t, path)
 		for _, version := range []string{"", "latest", "ver_1"} {
-			_, err := w.request("admin", domain.NewTask{Kind: domain.OperationRotate, Version: version})
+			_, err := w.request("user:admin", domain.NewTask{Kind: domain.OperationRotate, Version: version})
 			fails(t, err, domain.ErrInvalid)
 		}
-		missing, err := w.request("admin", domain.NewTask{Kind: domain.OperationRotate, Version: "ver_3"})
+		missing, err := w.request("user:admin", domain.NewTask{Kind: domain.OperationRotate, Version: "ver_3"})
 		must(t, err)
 		instance := w.nexus.one("sp-db").id
 		w.pass()
@@ -626,7 +626,7 @@ func TestRotationOnlyGoesForward(t *testing.T) {
 		if ops, err := w.store.OpenOperations(t.Context(), 9); err != nil || len(ops) != 0 {
 			t.Errorf("%+v, %v", ops, err)
 		}
-		_, err = w.submit("admin", domain.Change{Kind: domain.OperationStop})
+		_, err = w.submit("user:admin", domain.Change{Kind: domain.OperationStop})
 		fails(t, err, domain.ErrInProgress)
 
 		w.write("secrets/sec_db/ver_3", "hunter2-three")
@@ -647,7 +647,7 @@ func TestRotationOnlyGoesForward(t *testing.T) {
 		if d.Spec.Credential.Version != "ver_3" || !slices.Equal(d.Retired, []string{"ver_1"}) || d.Pending != "" {
 			t.Errorf("%+v", d)
 		}
-		_, err = w.request("admin", domain.NewTask{Kind: domain.OperationRotate, Version: "ver_1"})
+		_, err = w.request("user:admin", domain.NewTask{Kind: domain.OperationRotate, Version: "ver_1"})
 		fails(t, err, domain.ErrInvalid)
 
 		// The components have the new version in a revision of its own, and no release
@@ -658,9 +658,9 @@ func TestRotationOnlyGoesForward(t *testing.T) {
 		if err != nil || r.Sequence != 2 || r.Release.Components[0].SecretFiles[0].Version != "ver_3" {
 			t.Errorf("%+v, %v", r, err)
 		}
-		_, err = w.submit("admin", domain.Change{Kind: domain.OperationRollout})
+		_, err = w.submit("user:admin", domain.Change{Kind: domain.OperationRollout})
 		fails(t, err, domain.ErrInvalid)
-		_, err = w.submit("admin", domain.Change{Kind: domain.OperationRollout, Release: &r.Release})
+		_, err = w.submit("user:admin", domain.Change{Kind: domain.OperationRollout, Release: &r.Release})
 		must(t, err)
 	})
 }
@@ -683,7 +683,7 @@ func TestAnAdHocJobRunsOnce(t *testing.T) {
 		w := up(t, path)
 		n := domain.NewTask{Kind: domain.OperationJob, Purpose: domain.JobBootstrap, Job: job()}
 		w.approve(domain.JobBootstrap)
-		for caller, want := range map[domain.Principal]error{"writer": domain.ErrPermissionDenied, "admin": domain.ErrPermissionDenied, "other": domain.ErrNotFound, "nobody": domain.ErrNotFound} {
+		for caller, want := range map[domain.Principal]error{"user:writer": domain.ErrPermissionDenied, "user:admin": domain.ErrPermissionDenied, "user:other": domain.ErrNotFound, "user:nobody": domain.ErrNotFound} {
 			_, err := w.request(caller, n)
 			fails(t, err, want)
 		}
@@ -692,11 +692,11 @@ func TestAnAdHocJobRunsOnce(t *testing.T) {
 		}
 		migration := n
 		migration.Purpose = domain.JobMigration
-		_, err := w.request("runner", migration)
+		_, err := w.request("user:runner", migration)
 		fails(t, err, domain.ErrInvalid)
 
 		generation := w.generation()
-		task, err := w.request("runner", n)
+		task, err := w.request("user:runner", n)
 		must(t, err)
 		w.pass()
 		vm := w.nexus.one("sp-job")
@@ -712,7 +712,7 @@ func TestAnAdHocJobRunsOnce(t *testing.T) {
 		}
 
 		// One that doesn't end is stopped, and has failed.
-		task, err = w.request("runner", n)
+		task, err = w.request("user:runner", n)
 		must(t, err)
 		w.pass()
 		w.clock = 11 * time.Minute
@@ -832,7 +832,9 @@ func TestAReplayIsTheSameTask(t *testing.T) {
 		w := up(t, path)
 		approval := w.approve(domain.JobBootstrap)
 		n := domain.NewTask{InstallationID: w.id, Kind: domain.OperationJob, Expected: w.generation(), IdempotencyKey: "same", Purpose: domain.JobBootstrap, Job: job()}
-		ask := func(n domain.NewTask) (domain.Task, error) { return w.tasks.Request(t.Context(), "runner", "prj_1", n) }
+		ask := func(n domain.NewTask) (domain.Task, error) {
+			return w.tasks.Request(t.Context(), "user:runner", "prj_1", n)
+		}
 		first, err := ask(n)
 		must(t, err)
 		w.pass()
@@ -883,7 +885,7 @@ func TestAnApprovalIsCheckedBeforeTheStart(t *testing.T) {
 	each(t, func(t *testing.T, path string) {
 		w := up(t, path)
 		approval := w.approve(domain.JobBootstrap)
-		task, err := w.request("runner", domain.NewTask{Kind: domain.OperationJob, Purpose: domain.JobBootstrap, Job: job()})
+		task, err := w.request("user:runner", domain.NewTask{Kind: domain.OperationJob, Purpose: domain.JobBootstrap, Job: job()})
 		must(t, err)
 		must(t, w.store.RevokeJob(t.Context(), w.id, approval))
 		if task = w.finish(task.ID); task.State != domain.TaskFailed || task.Code != domain.FailureDenied || w.nexus.one("sp-job") != nil {
@@ -899,7 +901,7 @@ func TestTenantsAreApart(t *testing.T) {
 		backup := w.do(domain.NewTask{Kind: domain.OperationBackup})
 		mine, first := w.id, w.database()
 		w.enroll(2, "prj_2")
-		i, err := w.submit("other", domain.Change{Kind: domain.OperationDeploy, ProjectID: "prj_2"})
+		i, err := w.submit("user:other", domain.Change{Kind: domain.OperationDeploy, ProjectID: "prj_2"})
 		must(t, err)
 		w.id = i.InstallationID
 		w.nexus.networks["net_app2"], w.nexus.networks["net_quarantine2"] = networksOf("net_app2", "net_quarantine2", w.id, 2)
@@ -913,7 +915,7 @@ func TestTenantsAreApart(t *testing.T) {
 		}
 		ask := func(project string, id domain.InstallationID, want error) {
 			t.Helper()
-			_, err := w.tasks.Request(t.Context(), "other", project, domain.NewTask{InstallationID: id, Kind: domain.OperationRestore, Expected: 1,
+			_, err := w.tasks.Request(t.Context(), "user:other", project, domain.NewTask{InstallationID: id, Kind: domain.OperationRestore, Expected: 1,
 				IdempotencyKey: "x", BackupID: backup.BackupID, Target: "stolen"})
 			fails(t, err, want)
 		}
@@ -929,7 +931,7 @@ func TestNothingShowsASecret(t *testing.T) {
 	each(t, func(t *testing.T, path string) {
 		w := up(t, path)
 		w.approve(domain.JobBootstrap)
-		_, err := w.request("runner", domain.NewTask{Kind: domain.OperationJob, Purpose: domain.JobBootstrap, Job: job()})
+		_, err := w.request("user:runner", domain.NewTask{Kind: domain.OperationJob, Purpose: domain.JobBootstrap, Job: job()})
 		must(t, err)
 		w.nexus.networks["net_app"] = nil
 		w.nexus.vms = map[string]*dbVM{}
@@ -1162,7 +1164,7 @@ func TestContractVectors(t *testing.T) {
 			grants := []domain.Grant{}
 			for _, g := range c.Grants {
 				scope, permission, _ := strings.Cut(g, " ")
-				grant := domain.Grant{Principal: "vector", ProjectID: "prj_1", Permission: domain.Permission(permission)}
+				grant := domain.Grant{Principal: "user:vector", ProjectID: "prj_1", Permission: domain.Permission(permission)}
 				if project, ok := strings.CutPrefix(scope, "project:"); ok {
 					grant.ProjectID = project
 				} else {
@@ -1176,7 +1178,7 @@ func TestContractVectors(t *testing.T) {
 			for i, s := range c.Secrets {
 				spec.SecretFiles = append(spec.SecretFiles, domain.SecretFile{Filename: fmt.Sprint("f", i), Ref: s.RefID, Version: s.Version})
 			}
-			_, err := w.request("vector", domain.NewTask{Kind: domain.OperationJob, Purpose: purposes[c.Purpose], Job: spec})
+			_, err := w.request("user:vector", domain.NewTask{Kind: domain.OperationJob, Purpose: purposes[c.Purpose], Job: spec})
 			var field *domain.FieldError
 			switch {
 			case c.Status == 202:
@@ -1256,7 +1258,7 @@ func TestNoExecCalled(t *testing.T) {
 		w.do(domain.NewTask{Kind: domain.OperationRotate, Version: "ver_2"})
 		w.do(domain.NewTask{Kind: domain.OperationRestore, BackupID: backup.BackupID, Target: "drill"})
 		for _, kind := range []domain.OperationKind{domain.OperationStop, domain.OperationStart, domain.OperationUninstall} {
-			_, err := w.submit("admin", domain.Change{Kind: kind})
+			_, err := w.submit("user:admin", domain.Change{Kind: kind})
 			must(t, err)
 			w.components()
 			w.pass()
@@ -1428,7 +1430,7 @@ func TestOnlyANormalEndVerifies(t *testing.T) {
 				backup := w.do(domain.NewTask{Kind: domain.OperationBackup})
 				live := w.database().Drive
 				w.nexus.verified = verified
-				task, err := w.request("admin", domain.NewTask{Kind: domain.OperationRestore, BackupID: backup.BackupID, Target: "drill"})
+				task, err := w.request("user:admin", domain.NewTask{Kind: domain.OperationRestore, BackupID: backup.BackupID, Target: "drill"})
 				must(t, err)
 				if task = w.finish(task.ID); task.State != domain.TaskFailed || task.Prepared || w.database().Drive != live {
 					t.Fatalf("%+v", task)

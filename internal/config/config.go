@@ -5,13 +5,17 @@
 package config
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -25,6 +29,8 @@ const (
 	envPrefix   = "STARPORT"
 	defaultBind = "127.0.0.1"
 	defaultPort = 17500
+
+	extraIssuersKey = "oidc-extra-issuers"
 )
 
 // Config is the validated bootstrap configuration.
@@ -88,6 +94,17 @@ type OIDC struct {
 	JWKSURL    string
 	Audiences  []string
 	CACertFile string
+	// Extra are more issuers, whose callers are kept apart from those of Issuer.
+	Extra []ExtraIssuer
+}
+
+// ExtraIssuer is one entry of oidc-extra-issuers. Its callers are oidc:<Namespace>:<sub>.
+type ExtraIssuer struct {
+	Issuer     string   `json:"issuer"`
+	Audiences  []string `json:"audiences"`
+	Namespace  string   `json:"namespace"`
+	JWKSURL    string   `json:"jwks_url"`
+	CACertFile string   `json:"ca_cert"`
 }
 
 // AddFlags declares every setting on flags. Each is also read from the
@@ -106,6 +123,8 @@ func AddFlags(flags *pflag.FlagSet) {
 	flags.StringSlice("oidc-audience", nil, "accepted audience of the tokens; repeat for more")
 	flags.String("oidc-jwks-url", "", "URL of the issuer's keys (default: found by OIDC discovery)")
 	flags.String("oidc-ca-cert", "", "file with more certificate authorities for the issuer")
+	flags.String(extraIssuersKey, "", "JSON list of more issuers, each with issuer, audiences, namespace and optionally jwks_url and ca_cert (config file: a YAML list); "+
+		"their callers are oidc:<namespace>:<sub>, so never give a namespace to another issuer while grants name it")
 	flags.String("mtls-addr", "", "host:port to listen on for callers with a client certificate; needs the other mtls settings")
 	flags.String("mtls-cert", "", "file with the server certificate of that listener (PEM)")
 	flags.String("mtls-key", "", "file with the key of --mtls-cert (PEM)")
@@ -157,6 +176,10 @@ func Load(flags *pflag.FlagSet) (*Config, error) {
 	cfg.SecretsDir = v.GetString("secrets-dir")
 	cfg.OIDC = OIDC{Issuer: v.GetString("oidc-issuer"), JWKSURL: v.GetString("oidc-jwks-url"), CACertFile: v.GetString("oidc-ca-cert")}
 	cfg.OIDC.Audiences = list(v, "oidc-audience")
+	var err error
+	if cfg.OIDC.Extra, err = extraIssuers(v.Get(extraIssuersKey)); err != nil {
+		return nil, fmt.Errorf("%s: %w", extraIssuersKey, err)
+	}
 	if err := cfg.OIDC.check(); err != nil {
 		return nil, err
 	}
@@ -171,7 +194,6 @@ func Load(flags *pflag.FlagSet) (*Config, error) {
 	cfg.UpstreamCA = UpstreamCA{URL: v.GetString("upstream-ca-url"), Provisioner: v.GetString("upstream-ca-provisioner"),
 		RootFile: v.GetString("upstream-ca-root"), CertFile: v.GetString("upstream-ca-x5c-cert"), KeyFile: v.GetString("upstream-ca-x5c-key"),
 		DNSSuffix: v.GetString("upstream-ca-dns-suffix")}
-	var err error
 	if cfg.UpstreamCA.Nodes, err = nodeIdentities(list(v, "upstream-tls-node-identities")); err != nil {
 		return nil, err
 	}
@@ -202,6 +224,31 @@ func list(v *viper.Viper, name string) (out []string) {
 		}
 	}
 	return out
+}
+
+// extraIssuers decodes the list of the config file, or the same as JSON from a flag or the
+// environment. A field that it doesn't know is an error, and so is a value of another type.
+func extraIssuers(raw any) (out []ExtraIssuer, err error) {
+	text, ok := raw.(string)
+	if !ok {
+		document, err := json.Marshal(raw)
+		if err != nil {
+			return nil, err
+		}
+		text = string(document)
+	}
+	if strings.TrimSpace(text) == "" {
+		return nil, nil
+	}
+	in := json.NewDecoder(strings.NewReader(text))
+	in.DisallowUnknownFields()
+	if err := in.Decode(&out); err != nil {
+		return nil, fmt.Errorf("want a list of issuers: %w", err)
+	}
+	if _, err := in.Token(); !errors.Is(err, io.EOF) {
+		return nil, errors.New("want one list and nothing after it")
+	}
+	return out, nil
 }
 
 // nodeIdentities reads <node ID>=<name>. Neither may be there twice: a certificate that
@@ -273,7 +320,7 @@ func (r Runtime) check(u UpstreamCA) error {
 
 func (o OIDC) check() error {
 	if o.Issuer == "" {
-		if o.JWKSURL != "" || len(o.Audiences) > 0 || o.CACertFile != "" {
+		if o.JWKSURL != "" || len(o.Audiences) > 0 || o.CACertFile != "" || len(o.Extra) > 0 {
 			return errors.New("the oidc settings need oidc-issuer")
 		}
 		return nil
@@ -290,7 +337,50 @@ func (o OIDC) check() error {
 			return fmt.Errorf("oidc-jwks-url: %w", err)
 		}
 	}
+	issuers, namespaces := map[string]bool{sameIssuer(o.Issuer): true}, map[string]bool{}
+	for i, e := range o.Extra {
+		if err := e.check(); err != nil {
+			return fmt.Errorf("%s[%d]: %w", extraIssuersKey, i, err)
+		}
+		issuer := sameIssuer(e.Issuer)
+		if issuers[issuer] {
+			return fmt.Errorf("%s[%d]: issuer %q is there twice", extraIssuersKey, i, e.Issuer)
+		}
+		if namespaces[e.Namespace] { // all are in lower case
+			return fmt.Errorf("%s[%d]: namespace %q is there twice", extraIssuersKey, i, e.Namespace)
+		}
+		issuers[issuer], namespaces[e.Namespace] = true, true
+	}
 	return nil
+}
+
+func (e ExtraIssuer) check() error {
+	if err := domain.CheckURL(e.Issuer); err != nil {
+		return fmt.Errorf("issuer: %w", err)
+	}
+	if len(e.Audiences) == 0 || slices.ContainsFunc(e.Audiences, func(a string) bool { return strings.TrimSpace(a) == "" }) {
+		return errors.New("audiences: want at least one, and none empty")
+	}
+	if err := domain.CheckNamespace(e.Namespace); err != nil {
+		return fmt.Errorf("namespace %q: %w", e.Namespace, err)
+	}
+	if e.JWKSURL != "" {
+		if err := domain.CheckURL(e.JWKSURL); err != nil {
+			return fmt.Errorf("jwks_url: %w", err)
+		}
+	}
+	return nil
+}
+
+// sameIssuer returns what the spellings of one issuer's URL have in common. Tokens are
+// still only taken with the exact one.
+func sameIssuer(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	u.Host = strings.ToLower(u.Host)
+	return strings.TrimRight(u.String(), "/")
 }
 
 var sanSuffixRE = regexp.MustCompile(`^(?i)\.?[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$`)

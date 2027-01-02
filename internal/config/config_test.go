@@ -86,6 +86,83 @@ func TestOIDC(t *testing.T) {
 	}
 }
 
+func TestExtraIssuers(t *testing.T) {
+	main := []string{"--oidc-issuer=https://id.example", "--oidc-audience=a"}
+	with := func(list string) []string { return append(main[:2:2], "--oidc-extra-issuers="+list) }
+	want := []ExtraIssuer{{Issuer: "https://t.example", Audiences: []string{"a", "b"}, Namespace: "tester", JWKSURL: "https://t.example/keys", CACertFile: "/ca"},
+		{Issuer: "https://w.example", Audiences: []string{"a"}, Namespace: "ci-2"}}
+	const text = `[{"issuer": "https://t.example", "audiences": ["a", "b"], "namespace": "tester", "jwks_url": "https://t.example/keys", "ca_cert": "/ca"},
+		{"issuer": "https://w.example", "audiences": ["a"], "namespace": "ci-2"}]`
+	file := func(content string) string {
+		name := filepath.Join(t.TempDir(), "c.yaml")
+		if err := os.WriteFile(name, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return "--config=" + name
+	}
+	expect := func(from string, args ...string) {
+		t.Helper()
+		if c, err := load(t, args...); err != nil || !reflect.DeepEqual(c.OIDC.Extra, want) {
+			t.Errorf("from %s: got %+v, %v", from, c, err)
+		}
+	}
+	expect("the flag", with(text)...)
+	expect("the file", append(main[:2:2], file(`
+oidc-extra-issuers:
+  - issuer: https://t.example
+    audiences: [a, b]
+    namespace: tester
+    jwks_url: https://t.example/keys
+    ca_cert: /ca
+  - issuer: https://w.example
+    audiences:
+      - a
+    namespace: ci-2
+`))...)
+	for _, none := range []string{"", " ", "[]", "null"} {
+		if c, err := load(t, with(none)...); err != nil || len(c.OIDC.Extra) != 0 {
+			t.Errorf("%q: got %+v, %v", none, c, err)
+		}
+	}
+
+	entry := func(issuer, namespace, more string) string {
+		return `{"issuer": "` + issuer + `", "namespace": "` + namespace + `", "audiences": ["a"]` + more + `}`
+	}
+	good := entry("https://t.example", "tester", "")
+	bad := []string{"tester", "{}", good, "[" + good + "] []", "[null]", "[{}]", "[" + good + "," + good + "]",
+		`[{"issuer": "https://t.example", "namespace": "tester"}]`, `[{"issuer": "https://t.example", "audiences": ["a"]}]`, `[{"audiences": ["a"], "namespace": "tester"}]`,
+		`[{"issuer": "https://t.example", "namespace": "tester", "audiences": []}]`, `[{"issuer": "https://t.example", "namespace": "tester", "audiences": ["a", " "]}]`,
+		`[{"issuer": "https://t.example", "namespace": "tester", "audiences": "a"}]`, `[{"issuer": "https://t.example", "namespace": 1, "audiences": ["a"]}]`,
+		"[" + good + "," + entry("https://t.example", "other", "") + "]", "[" + good + "," + entry("https://T.example/", "other", "") + "]",
+		"[" + good + "," + entry("https://o.example", "tester", "") + "]", "[" + good + "," + entry("https://o.example", "Tester", "") + "]"}
+	for _, issuer := range []string{"", "t.example", "http://t.example", "https://u:p@t.example", "https://id.example", "https://ID.example/"} {
+		bad = append(bad, "["+entry(issuer, "tester", "")+"]")
+	}
+	for _, namespace := range []string{"", "Tester", "-a", "a:b", "a b", " a", "*", "a*", "a_b", "a.b", `a\n`} {
+		bad = append(bad, "["+entry("https://t.example", namespace, "")+"]")
+	}
+	for _, more := range []string{`, "audience": "a"`, `, "subject_prefix": "x"`, `, "jwks_url": "http://t.example/keys"`, `, "jwks_url": "x"`} {
+		bad = append(bad, "["+entry("https://t.example", "tester", more)+"]")
+	}
+	for _, list := range bad {
+		if c, err := load(t, with(list)...); err == nil {
+			t.Errorf("took %s: %+v", list, c.OIDC)
+		}
+	}
+	for _, content := range []string{"oidc-extra-issuers: {issuer: https://t.example, audiences: [a], namespace: tester}",
+		"oidc-extra-issuers: [{issuer: https://t.example, audiences: [a], namespace: tester, colour: red}]"} {
+		if _, err := load(t, append(main[:2:2], file(content))...); err == nil {
+			t.Errorf("took the file %s", content)
+		}
+	}
+	if _, err := load(t, "--oidc-extra-issuers="+text); err == nil {
+		t.Error("took them without a main issuer")
+	}
+
+	t.Setenv("STARPORT_OIDC_EXTRA_ISSUERS", text)
+	expect("the environment", main...)
+}
+
 func TestRefusesBadSettings(t *testing.T) {
 	for _, arg := range []string{"--oidc-issuer=https://no-audience.example", "--port=0", "--port=65536", "--log-level=loud", "--config=/does/not/exist.yaml"} {
 		if _, err := load(t, arg); err == nil {

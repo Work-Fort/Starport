@@ -215,12 +215,12 @@ func (o Operator) Check() error {
 	}
 	for i, g := range o.Grants {
 		if !g.Principal.grantable() || g.ProjectID == "" || (!g.Permission.apart() && !slices.Contains(ranks, g.Permission)) {
-			return invalid(fmt.Sprintf("grants[%d]", i), "want a principal (user:<sub> or mtls:<name>, with a name in lower case), a project_id and a known permission")
+			return invalid(fmt.Sprintf("grants[%d]", i), "want a principal (user:<sub>, oidc:<namespace>:<sub> or mtls:<name>, with the namespace or name in lower case), a project_id and a known permission")
 		}
 	}
 	for i, g := range o.SecretGrants {
 		if !g.Principal.grantable() || !opaqueRE.MatchString(g.Ref) {
-			return invalid(fmt.Sprintf("secret_grants[%d]", i), "want a principal (user:<sub> or mtls:<name>, with a name in lower case) and a ref_id")
+			return invalid(fmt.Sprintf("secret_grants[%d]", i), "want a principal (user:<sub>, oidc:<namespace>:<sub> or mtls:<name>, with the namespace or name in lower case) and a ref_id")
 		}
 	}
 	for i, e := range o.Enrollments {

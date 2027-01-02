@@ -109,7 +109,7 @@ func serveWorld(t *testing.T, path string) *served {
 	w.approve(domain.JobBootstrap)
 	// The first job succeeds, and the second is stopped for taking too long.
 	for _, want := range []domain.TaskState{domain.TaskSucceeded, domain.TaskFailed} {
-		task, err := w.request("runner", domain.NewTask{Kind: domain.OperationJob, Purpose: domain.JobBootstrap, Job: job()})
+		task, err := w.request("user:runner", domain.NewTask{Kind: domain.OperationJob, Purpose: domain.JobBootstrap, Job: job()})
 		must(t, err)
 		w.pass()
 		if want == domain.TaskFailed {
@@ -121,7 +121,7 @@ func serveWorld(t *testing.T, path string) *served {
 			t.Fatalf("%+v, want %s", task, want)
 		}
 	}
-	_, err := w.submit("admin", domain.Change{Kind: domain.OperationRollout})
+	_, err := w.submit("user:admin", domain.Change{Kind: domain.OperationRollout})
 	must(t, err)
 	w.components()
 
@@ -279,7 +279,7 @@ func TestCLIPagesThroughLists(t *testing.T) {
 		ann.refused(append(installations, "--page-token", "nonsense"), "INVALID_ARGUMENT", "page_token")
 
 		// One that was uninstalled is only shown on request, and is then a page of its own.
-		_, err := s.submit("admin", domain.Change{Kind: domain.OperationUninstall})
+		_, err := s.submit("user:admin", domain.Change{Kind: domain.OperationUninstall})
 		must(t, err)
 		s.components()
 		s.pass()
@@ -288,7 +288,7 @@ func TestCLIPagesThroughLists(t *testing.T) {
 			t.Errorf("got %q, %q", out, notes)
 		}
 		s.enroll(2, "prj_1")
-		_, err = s.submit("admin", domain.Change{Kind: domain.OperationDeploy, ProjectID: "prj_1"})
+		_, err = s.submit("user:admin", domain.Change{Kind: domain.OperationDeploy, ProjectID: "prj_1"})
 		must(t, err)
 		first, notes := ann.ok(append(installations, "--include-uninstalled", "--page-size", "1")...)
 		_, token, _ := strings.Cut(strings.TrimSpace(notes), "--page-token ")

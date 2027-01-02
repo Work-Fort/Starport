@@ -5,6 +5,7 @@ package domain
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -181,11 +182,42 @@ type Operation struct {
 	CreatedBy    Principal
 }
 
-// Principal is an authenticated caller: "user:<sub>" by a token, or "mtls:<name>"
-// by a client certificate.
+// Principal is an authenticated caller: "user:<sub>" by a token of the main issuer,
+// "oidc:<namespace>:<sub>" by one of an extra issuer, or "mtls:<name>" by a client
+// certificate. A subject may have any characters, also colons, but what comes before it
+// can't, so no two kinds or namespaces have a principal in common.
 type Principal string
 
-const mtlsPrefix = "mtls:"
+const (
+	userPrefix = "user:"
+	oidcPrefix = "oidc:"
+	mtlsPrefix = "mtls:"
+)
+
+var namespaceRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+
+// CheckNamespace refuses what can't be the namespace of an extra issuer.
+func CheckNamespace(namespace string) error {
+	if !namespaceRE.MatchString(namespace) {
+		return fmt.Errorf("%w: a namespace has only a-z, 0-9 and '-', and doesn't begin with '-'", ErrInvalid)
+	}
+	return nil
+}
+
+// TokenPrincipal returns the principal of a token's subject. The namespace is that of
+// an extra issuer, or empty for the main one.
+func TokenPrincipal(namespace, subject string) (Principal, error) {
+	if subject == "" {
+		return "", fmt.Errorf("%w: a token needs a subject", ErrInvalid)
+	}
+	if namespace == "" {
+		return Principal(userPrefix + subject), nil
+	}
+	if err := CheckNamespace(namespace); err != nil {
+		return "", err
+	}
+	return Principal(oidcPrefix + namespace + ":" + subject), nil
+}
 
 // MTLSPrincipal returns the principal of a client certificate for name, which has
 // to be one DNS label in lower case.
@@ -196,10 +228,17 @@ func MTLSPrincipal(name string) (Principal, error) {
 	return Principal(mtlsPrefix + name), nil
 }
 
-// grantable reports whether a caller can have this name, as far as it is known.
+// grantable reports whether a caller can have this name.
 func (p Principal) grantable() bool {
-	name, mtls := strings.CutPrefix(string(p), mtlsPrefix)
-	return p != "" && (!mtls || nameRE.MatchString(name))
+	if sub, ok := strings.CutPrefix(string(p), userPrefix); ok {
+		return sub != ""
+	}
+	if name, ok := strings.CutPrefix(string(p), mtlsPrefix); ok {
+		return nameRE.MatchString(name)
+	}
+	rest, ok := strings.CutPrefix(string(p), oidcPrefix)
+	namespace, sub, _ := strings.Cut(rest, ":")
+	return ok && CheckNamespace(namespace) == nil && sub != ""
 }
 
 // Change asks for a change of an installation. Whether the caller may do it was

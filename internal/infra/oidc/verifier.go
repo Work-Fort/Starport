@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Package oidc verifies bearer JWTs against an OpenID Connect issuer's keys.
+// Package oidc verifies bearer JWTs against the keys of OpenID Connect issuers.
 package oidc
 
 import (
@@ -47,6 +47,8 @@ type Config struct {
 	// CheckURL refuses URLs that keys must not come from: discovery and
 	// redirects can name any.
 	CheckURL func(string) error
+	// Namespace is part of the principals of an extra issuer, and empty for the main one.
+	Namespace string
 }
 
 // Verifier checks tokens against cached keys. Run fetches the keys, and Verify
@@ -69,6 +71,11 @@ var _ domain.TokenVerifier = (*Verifier)(nil)
 
 // New returns a Verifier without keys. Run must be called for it to get any.
 func New(cfg Config) (*Verifier, error) {
+	if cfg.Namespace != "" {
+		if err := domain.CheckNamespace(cfg.Namespace); err != nil {
+			return nil, err
+		}
+	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	if cfg.CACertFile != "" {
 		pool, err := x509.SystemCertPool()
@@ -227,6 +234,10 @@ func (v *Verifier) Verify(token string) (domain.Principal, error) {
 	if err != nil {
 		return "", invalid(err)
 	}
+	return v.verify(tok)
+}
+
+func (v *Verifier) verify(tok *jwt.JSONWebToken) (domain.Principal, error) {
 	keys, err := v.keysFor(tok.Headers[0])
 	if err != nil {
 		return "", err
@@ -249,7 +260,11 @@ func (v *Verifier) Verify(token string) (domain.Principal, error) {
 	}, leeway); err != nil {
 		return "", invalid(err)
 	}
-	return domain.Principal("user:" + claims.Subject), nil
+	who, err := domain.TokenPrincipal(v.cfg.Namespace, claims.Subject)
+	if err != nil {
+		return "", invalid(err)
+	}
+	return who, nil
 }
 
 func invalid(err error) error { return fmt.Errorf("%w: %w", domain.ErrUnauthenticated, err) }
