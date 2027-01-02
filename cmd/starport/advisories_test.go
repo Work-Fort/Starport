@@ -540,7 +540,7 @@ func TestPausedAsksTheArmory(t *testing.T) {
 				}
 			}))
 			defer s.Close()
-			got, err := armory.New(nil, t.TempDir()).Paused(t.Context(), domain.CatalogSource{ID: "cat_1", URL: s.URL + "/catalog.json"}, "wiki")
+			got, err := armory.New(nil).Paused(t.Context(), domain.CatalogSource{ID: "cat_1", URL: s.URL + "/catalog.json"}, "wiki")
 			if got != c.paused || !errors.Is(err, c.err) {
 				t.Errorf("got %v, %v, want %v, %v", got, err, c.paused, c.err)
 			}

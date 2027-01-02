@@ -3,6 +3,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -19,8 +20,11 @@ const (
 	// importGrace is how long a pass of the reconciler waits for an import. A longer one
 	// goes on by itself, so that it doesn't hold up the other installations.
 	importGrace = 2 * time.Second
-	// maxTransfers is how many imports run at once: each needs disk space for what it copies.
+	// maxTransfers is how many imports run at once: each needs memory and bandwidth.
 	maxTransfers = 2
+	// maxHeld is how much of the layers an import has in memory at once. Those that fit are
+	// checked before anything is uploaded. Larger ones go straight from the catalog to Factory.
+	maxHeld = 8 << 20
 	// pauseTimeout is how long a request waits for a catalog to say whether installs are paused.
 	pauseTimeout = 10 * time.Second
 )
@@ -222,27 +226,35 @@ type push struct {
 	image    domain.ImageRef
 	manifest domain.ImageManifest
 	raw      []byte
+	base     string // where the missing blobs are
 	missing  []domain.Descriptor
 }
 
-// fetched are the objects that were downloaded, by digest.
-type fetched map[string]struct {
-	domain.Fetched
-	size int64
+// objects are those that an import needs from catalogs.
+type objects struct {
+	sizes map[string]int64  // by digest
+	held  map[string][]byte // the content of those that are in memory, all checked
+	room  int64             // for more layers
 }
 
-// transfer checks the images of all imports before it uploads anything of the first one.
-func (m *Importer) transfer(ctx context.Context, imports []domain.ArtifactImport, have string, e domain.Enrollment, fence func(context.Context) error) (err error) {
+// add records an object that is needed.
+func (o *objects) add(d domain.Descriptor) error {
+	if size, ok := o.sizes[d.Digest]; ok && size != d.Size {
+		return fmt.Errorf("two manifests disagree about a size: %w", domain.ErrInvalid)
+	}
+	o.sizes[d.Digest] = d.Size
+	return nil
+}
+
+// transfer checks the images of all imports before it uploads anything of the first one, but
+// for the content of large layers: that is checked on its way. Until every blob of every image
+// was, no manifest is uploaded, so Factory gets none of the images.
+func (m *Importer) transfer(ctx context.Context, imports []domain.ArtifactImport, have string, e domain.Enrollment, fence func(context.Context) error) error {
 	sources, err := m.sources(ctx)
 	if err != nil {
 		return err
 	}
-	objects := fetched{}
-	defer func() {
-		for _, f := range objects {
-			err = errors.Join(err, f.Remove())
-		}
-	}()
+	needed := &objects{sizes: map[string]int64{}, held: map[string][]byte{}, room: maxHeld}
 	releases := map[[2]string]domain.CatalogRelease{}
 	var pushes []push
 	for n, a := range imports {
@@ -273,7 +285,7 @@ func (m *Importer) transfer(ctx context.Context, imports []domain.ArtifactImport
 		if err != nil {
 			return err
 		}
-		p, err := m.prepare(ctx, n, a, image, release.BaseURL, e, objects)
+		p, err := m.prepare(ctx, n, a, image, release.BaseURL, e, needed)
 		if err != nil {
 			return misfit(n, err)
 		}
@@ -281,15 +293,23 @@ func (m *Importer) transfer(ctx context.Context, imports []domain.ArtifactImport
 			pushes = append(pushes, *p)
 		}
 	}
+	uploaded := map[[2]string]bool{}
 	for _, p := range pushes {
 		for _, d := range p.missing {
+			key := [2]string{p.image.Repository, d.Digest}
+			if uploaded[key] {
+				continue
+			}
 			if err := fence(ctx); err != nil {
 				return err
 			}
-			if err := m.upload(ctx, e, p.image.Repository, d, objects); err != nil {
+			if err := m.upload(ctx, e, p, d, needed); err != nil {
 				return misfit(p.n, fmt.Errorf("upload a blob: %w", err))
 			}
+			uploaded[key] = true
 		}
+	}
+	for _, p := range pushes {
 		if err := fence(ctx); err != nil {
 			return err
 		}
@@ -300,14 +320,14 @@ func (m *Importer) transfer(ctx context.Context, imports []domain.ArtifactImport
 	return nil
 }
 
-// prepare downloads and checks what Factory lacks of an image. It returns nil if that is
-// nothing.
-func (m *Importer) prepare(ctx context.Context, n int, a domain.ArtifactImport, image domain.CatalogImage, base string, e domain.Enrollment, have fetched) (*push, error) {
+// prepare finds out what Factory lacks of an image, and downloads and checks all of that but
+// large layers. It returns nil if that is nothing.
+func (m *Importer) prepare(ctx context.Context, n int, a domain.ArtifactImport, image domain.CatalogImage, base string, e domain.Enrollment, needed *objects) (*push, error) {
 	repo := a.Image.Repository
 	raw, err := m.images.Manifest(ctx, e, a.Image)
 	there := err == nil
 	if errors.Is(err, domain.ErrNotFound) {
-		raw, err = m.document(ctx, base, image.Manifest, false, have)
+		raw, err = m.document(ctx, base, image.Manifest, false, needed)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("manifest: %w", err)
@@ -326,11 +346,17 @@ func (m *Importer) prepare(ctx context.Context, n int, a domain.ArtifactImport, 
 		}
 		if !found {
 			missing = append(missing, d)
-			if err := m.fetch(ctx, base, d, true, have); err != nil {
+			if err := needed.add(d); err != nil {
 				return nil, fmt.Errorf("blob: %w", err)
 			}
 		}
 		if i > 0 {
+			if _, held := needed.held[d.Digest]; !found && !held && d.Size <= needed.room {
+				if _, err := m.document(ctx, base, d, true, needed); err != nil {
+					return nil, fmt.Errorf("blob: %w", err)
+				}
+				needed.room -= d.Size
+			}
 			continue
 		}
 		// The config is first, so an image for another platform isn't downloaded.
@@ -338,7 +364,7 @@ func (m *Importer) prepare(ctx context.Context, n int, a domain.ArtifactImport, 
 		if found {
 			config, err = m.images.Blob(ctx, e, repo, d)
 		} else {
-			config, err = m.document(ctx, base, d, true, have)
+			config, err = m.document(ctx, base, d, true, needed)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("config: %w", err)
@@ -350,46 +376,72 @@ func (m *Importer) prepare(ctx context.Context, n int, a domain.ArtifactImport, 
 	if there {
 		return nil, nil
 	}
-	return &push{n: n, image: a.Image, manifest: manifest, raw: raw, missing: missing}, nil
+	return &push{n: n, image: a.Image, manifest: manifest, raw: raw, base: base, missing: missing}, nil
 }
 
-// fetch downloads an object, unless it is there already.
-func (m *Importer) fetch(ctx context.Context, base string, d domain.Descriptor, blob bool, have fetched) error {
-	if f, ok := have[d.Digest]; ok {
-		if f.size != d.Size {
-			return fmt.Errorf("two manifests disagree about a size: %w", domain.ErrInvalid)
+// document returns the content of a small object, which stays in memory.
+func (m *Importer) document(ctx context.Context, base string, d domain.Descriptor, blob bool, needed *objects) ([]byte, error) {
+	if err := needed.add(d); err != nil {
+		return nil, err
+	}
+	if content, ok := needed.held[d.Digest]; ok {
+		return content, nil
+	}
+	in, err := m.catalogs.Fetch(ctx, base, d, blob)
+	if err != nil {
+		return nil, err
+	}
+	defer in.Close() //nolint:errcheck // only read from
+	content, err := io.ReadAll(in)
+	if err != nil {
+		return nil, err
+	}
+	needed.held[d.Digest] = content
+	return content, nil
+}
+
+// upload brings a blob to Factory, from memory or straight from the catalog.
+func (m *Importer) upload(ctx context.Context, e domain.Enrollment, p push, d domain.Descriptor, needed *objects) error {
+	if content, ok := needed.held[d.Digest]; ok {
+		return m.images.PushBlob(ctx, e, p.image.Repository, d, bytes.NewReader(content))
+	}
+	in, err := m.catalogs.Fetch(ctx, p.base, d, true)
+	if err != nil {
+		return err
+	}
+	defer in.Close() //nolint:errcheck // only read from
+	content := &watched{in: in}
+	err = m.images.PushBlob(ctx, e, p.image.Repository, d, content)
+	switch end := content.ended(); {
+	case end != nil && !errors.Is(end, io.EOF):
+		return end // why the upload failed: Factory only knows that it was cut off
+	case err == nil && end == nil:
+		return fmt.Errorf("factory took a blob before it was checked: %w", domain.ErrUnavailable)
+	}
+	return err
+}
+
+// watched remembers how its content ended. An upload can fail while it is still being read.
+type watched struct {
+	in  io.Reader
+	mu  sync.Mutex
+	end error
+}
+
+func (w *watched) Read(p []byte) (int, error) {
+	n, err := w.in.Read(p)
+	if err != nil {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if w.end == nil {
+			w.end = err
 		}
-		return nil
 	}
-	f, err := m.catalogs.Fetch(ctx, base, d, blob)
-	if err != nil {
-		return err
-	}
-	have[d.Digest] = struct {
-		domain.Fetched
-		size int64
-	}{f, d.Size}
-	return nil
+	return n, err
 }
 
-// document fetches a small object and returns its content.
-func (m *Importer) document(ctx context.Context, base string, d domain.Descriptor, blob bool, have fetched) (content []byte, err error) {
-	if err := m.fetch(ctx, base, d, blob, have); err != nil {
-		return nil, err
-	}
-	r, err := have[d.Digest].Open()
-	if err != nil {
-		return nil, err
-	}
-	defer func() { err = errors.Join(err, r.Close()) }()
-	return io.ReadAll(io.LimitReader(r, domain.MaxDocument))
-}
-
-func (m *Importer) upload(ctx context.Context, e domain.Enrollment, repo string, d domain.Descriptor, have fetched) (err error) {
-	r, err := have[d.Digest].Open()
-	if err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, r.Close()) }()
-	return m.images.PushBlob(ctx, e, repo, d, r)
+func (w *watched) ended() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.end
 }

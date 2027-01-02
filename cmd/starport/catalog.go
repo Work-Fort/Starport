@@ -129,7 +129,7 @@ func inCatalog(cmd *cobra.Command, s apiclient.Source, do func(*armory.Catalog))
 	}
 	ctx, cancel := context.WithTimeout(cmd.Context(), catalogTimeout)
 	defer cancel()
-	c, err := armory.New(nil, "").Catalog(ctx, s.URL)
+	c, err := armory.New(nil).Catalog(ctx, s.URL)
 	if err != nil {
 		return fmt.Errorf("%s: %w", s.URL, err)
 	}

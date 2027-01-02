@@ -195,10 +195,11 @@ type Catalogs interface {
 	// Paused reports whether new installs of an app are paused right now. It fails with
 	// ErrNotFound if the catalog doesn't have the app.
 	Paused(ctx context.Context, from CatalogSource, entry string) (bool, error)
-	// Fetch gets a manifest or, with blob, another object below base. What it returns has
-	// exactly the size and digest of d. It fails with ErrNotFound if there is no such
-	// object, and with ErrInvalid if it is a different one.
-	Fetch(ctx context.Context, base string, d Descriptor, blob bool) (Fetched, error)
+	// Fetch gets a manifest or, with blob, another object below base. It fails with
+	// ErrNotFound if there is no such object. Reading fails with ErrInvalid if it hasn't
+	// exactly the size and digest of d, and only gives its last bytes, together with io.EOF,
+	// once that is known.
+	Fetch(ctx context.Context, base string, d Descriptor, blob bool) (io.ReadCloser, error)
 }
 
 // AdvisoryFeeds reads what catalogs say about the security of all that they ever published.
@@ -224,12 +225,6 @@ type AdvisoryStore interface {
 	// PresentInstallations returns up to limit installations that weren't uninstalled, whose
 	// ID is above after, by ID.
 	PresentInstallations(ctx context.Context, after InstallationID, limit int) ([]Installation, error)
-}
-
-// Fetched is an object that was checked. Whoever has it must remove it.
-type Fetched interface {
-	Open() (io.ReadCloser, error)
-	Remove() error
 }
 
 // ImageStore is Factory, for the images that Starport brings there with the enrollment's
