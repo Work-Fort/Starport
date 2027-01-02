@@ -17,6 +17,8 @@ export const MOST = 1000;
 const AT_ONCE = 4;
 /** How many addresses, or drifted pins, a card has room for. */
 const ROOM = 2;
+/** A filter has a whole row where there is less than 30rem for all of them, as in void-toolbar on a phone. Elsewhere it is as wide as it was. */
+const FILTER = 'min-inline-size: clamp(0px, (30rem - 100%) * 999, 100%)';
 
 interface Found {
   items: Installation[];
@@ -126,25 +128,29 @@ export function Installations(props: { client: Client }) {
         <void-section gap="stack">
           <void-toolbar label="Filters">
             <void-cluster gap="inside" valign="end">
-              <Choice
-                label="Project"
-                value={project()}
-                options={[{ value: '', label: 'All projects' }, ...projects().map((p) => ({ value: p.project_id, label: p.project_id }))]}
-                onChange={(id) => {
-                  setPage(1);
-                  setProject(id);
-                }}
-              />
-              <void-field label="Search">
-                <void-input
-                  type="search"
-                  autocomplete="off"
-                  ref={on<{ value: string }>('void-input', (d) => {
+              <div style={FILTER}>
+                <Choice
+                  label="Project"
+                  value={project()}
+                  options={[{ value: '', label: 'All projects' }, ...projects().map((p) => ({ value: p.project_id, label: p.project_id }))]}
+                  onChange={(id) => {
                     setPage(1);
-                    setSearch(d.value.trim());
-                  })}
+                    setProject(id);
+                  }}
                 />
-              </void-field>
+              </div>
+              <div style={FILTER}>
+                <void-field label="Search">
+                  <void-input
+                    type="search"
+                    autocomplete="off"
+                    ref={on<{ value: string }>('void-input', (d) => {
+                      setPage(1);
+                      setSearch(d.value.trim());
+                    })}
+                  />
+                </void-field>
+              </div>
               {/* As high as the fields, to be level with them and not with their labels. */}
               <void-switch
                 style="min-block-size: var(--void-control-height)"
