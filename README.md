@@ -383,13 +383,15 @@ release came from, for the [security advisories](#security). Without one it is t
   accepted (`503`). There is no list of catalogs in Starport.
 - Requests can't name an address. Starport reads it from the catalog, uses HTTPS with the
   certificate authorities of the system, and sends no credentials there.
-- The size and digest of each object are checked before any of the images is uploaded.
+- The size and digest of each object are checked. Manifests, configs and the first 8 MiB of
+  layers that fit are checked before anything is uploaded; larger layers on their way to
+  Factory, which never gets all of one that is wrong. No manifest is uploaded before all
+  blobs of all images are there, so a wrong layer can leave other blobs, but no image.
   Factory only gets the blobs that it doesn't have, and the manifest byte for byte. The
   registry of the publisher isn't used.
 - An import goes on after a restart. If an image isn't the one that was asked for, the
   operation fails, and its error names the `field`.
-- Layers are on disk while they are copied, where temporary files are (`TMPDIR`). There must be
-  room for the images of two operations at once.
+- Nothing is written to disk. At most two operations copy images at once.
 
 <a id="security"></a>
 **Security of installed apps:** a catalog can pause new installs of an app, and has a feed of

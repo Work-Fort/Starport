@@ -104,7 +104,10 @@ func (w *importWorld) servePylon(rw http.ResponseWriter, r *http.Request) {
 // serveFactory adds /v2/ to the fake Factory, as Factory v0.11.0 has it.
 func (w *importWorld) serveFactory(rw http.ResponseWriter, r *http.Request) {
 	who := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-	raw, _ := io.ReadAll(r.Body)
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		return // an upload that was cut off: Factory keeps nothing of it
+	}
 	answer := func(status int, v any) {
 		rw.WriteHeader(status)
 		_ = json.NewEncoder(rw).Encode(v)
@@ -237,9 +240,6 @@ func importing(s *service, test func(w *importWorld)) {
 	w.restart()
 	test(w)
 	s.imports.Wait()
-	if left, err := filepath.Glob(filepath.Join(s.dir, "starport-import-*")); err != nil || len(left) > 0 {
-		w.Errorf("these are left: %v, %v", left, err)
-	}
 }
 
 func (w *importWorld) edit(change func()) { w.mu.Lock(); defer w.mu.Unlock(); change() }

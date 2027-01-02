@@ -16,7 +16,7 @@ const (
 	manifestDocker = "application/vnd.docker.distribution.manifest.v2+json"
 
 	// MaxDocument is how large a manifest or config may be. They are read into memory,
-	// unlike layers.
+	// unlike large layers.
 	MaxDocument = 8 << 20
 )
 

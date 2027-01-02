@@ -4,11 +4,16 @@ package armory
 
 import (
 	"errors"
+	"go/parser"
+	"go/token"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/Work-Fort/Starport/internal/domain"
 )
@@ -33,7 +38,6 @@ func TestFetch(t *testing.T) {
 		"elsewhere": {func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/elsewhere", http.StatusFound) }, domain.ErrUnavailable},
 	} {
 		t.Run(name, func(t *testing.T) {
-			dir := t.TempDir()
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path != "/public/blobs/sha256/"+d.Hex() || r.Header.Get("Authorization") != "" {
 					t.Errorf("got %s, %v", r.URL, r.Header)
@@ -41,27 +45,49 @@ func TestFetch(t *testing.T) {
 				c.answer(w, r)
 			}))
 			defer server.Close()
-			got, err := New(nil, dir).Fetch(t.Context(), server.URL+"/public", d, true)
-			if !errors.Is(err, c.want) {
-				t.Fatal(err)
-			}
+			var got []byte
+			in, err := New(nil).Fetch(t.Context(), server.URL+"/public", d, true)
 			if err == nil {
-				in, err := got.Open()
-				if err != nil {
-					t.Fatal(err)
+				got, err = io.ReadAll(iotest.OneByteReader(in))
+				if _, again := in.Read(make([]byte, 1)); again == nil {
+					t.Error("it goes on after its end")
 				}
-				raw, _ := io.ReadAll(in)
-				_ = in.Close()
-				if string(raw) != content {
-					t.Errorf("got %q", raw)
-				}
-				if err := got.Remove(); err != nil {
+				if err := in.Close(); err != nil {
 					t.Error(err)
 				}
 			}
-			if left, _ := os.ReadDir(dir); len(left) != 0 {
-				t.Errorf("%v stays", left)
+			if !errors.Is(err, c.want) {
+				t.Fatal(err)
+			}
+			if c.want == nil && string(got) != content {
+				t.Errorf("got %q", got)
+			}
+			if c.want != nil && len(got) >= len(content) {
+				t.Errorf("all of a wrong object was handed out: %q", got)
 			}
 		})
+	}
+}
+
+// TestNoFiles keeps downloads off the disk of the host.
+func TestNoFiles(t *testing.T) {
+	files, err := filepath.Glob("*.go")
+	if err != nil || len(files) < 2 {
+		t.Fatalf("found %v, %v", files, err)
+	}
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), name, nil, parser.ImportsOnly)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Without these there is no os.CreateTemp, os.Create, os.WriteFile or any other way.
+		for _, i := range f.Imports {
+			if slices.Contains([]string{`"os"`, `"io/ioutil"`, `"syscall"`, `"os/exec"`}, i.Path.Value) {
+				t.Errorf("%s imports %s", name, i.Path.Value)
+			}
+		}
 	}
 }

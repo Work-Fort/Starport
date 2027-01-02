@@ -10,10 +10,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"time"
 
 	armoryv1 "github.com/Work-Fort/Proto/gen/go/workfort/armory/v1"
@@ -32,7 +32,6 @@ const (
 // Client implements domain.Catalogs and domain.AdvisoryFeeds.
 type Client struct {
 	http *http.Client
-	dir  string
 }
 
 var (
@@ -40,16 +39,16 @@ var (
 	_ domain.AdvisoryFeeds = (*Client)(nil)
 )
 
-// New returns a Client that connects with transport, or as usual if that is nil. Objects
-// are in dir until they are removed, or where temporary files are if that is empty.
-func New(transport http.RoundTripper, dir string) *Client {
+// New returns a Client that connects with transport, or as usual if that is nil. It writes
+// nothing to disk.
+func New(transport http.RoundTripper) *Client {
 	if transport == nil {
 		t := http.DefaultTransport.(*http.Transport).Clone()
 		t.ResponseHeaderTimeout = stall
 		transport = t
 	}
 	// The place of an object follows from its digest, so nothing leads elsewhere.
-	return &Client{dir: dir, http: &http.Client{Transport: transport,
+	return &Client{http: &http.Client{Transport: transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 }
 
@@ -168,15 +167,8 @@ func (c *Client) Release(ctx context.Context, from domain.CatalogSource, entry s
 	return domain.CatalogRelease{}, fmt.Errorf("the catalog doesn't have the app: %w", domain.ErrNotFound)
 }
 
-// file is a checked object on disk.
-type file string
-
-func (f file) Open() (io.ReadCloser, error) { return os.Open(string(f)) }
-
-func (f file) Remove() error { return os.Remove(string(f)) }
-
 // Fetch implements domain.Catalogs.
-func (c *Client) Fetch(ctx context.Context, base string, d domain.Descriptor, blob bool) (_ domain.Fetched, err error) {
+func (c *Client) Fetch(ctx context.Context, base string, d domain.Descriptor, blob bool) (io.ReadCloser, error) {
 	kind := "manifests"
 	if blob {
 		kind = "blobs"
@@ -185,24 +177,63 @@ func (c *Client) Fetch(ctx context.Context, base string, d domain.Descriptor, bl
 	if err != nil {
 		return nil, fmt.Errorf("object %s: %w", d.Digest, err)
 	}
-	defer in.Close() //nolint:errcheck // only read from
-	out, err := os.CreateTemp(c.dir, "starport-import-")
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", domain.ErrUnavailable, err)
-	}
-	defer func() {
-		if err = errors.Join(err, out.Close()); err != nil {
-			_ = os.Remove(out.Name())
-		}
-	}()
-	sum := sha256.New()
-	// One byte more than there may be shows that it is too long.
-	size, err := io.Copy(io.MultiWriter(out, sum), io.LimitReader(in, d.Size+1))
-	if err != nil {
-		return nil, fmt.Errorf("object %s: %w: %w", d.Digest, domain.ErrUnavailable, err)
-	}
-	if size != d.Size || "sha256:"+hex.EncodeToString(sum.Sum(nil)) != d.Digest {
-		return nil, fmt.Errorf("object %s has other bytes: %w", d.Digest, domain.ErrInvalid)
-	}
-	return file(out.Name()), nil
+	return &object{in: in, want: d, left: d.Size, sum: sha256.New()}, nil
 }
+
+// object checks what it reads. It keeps the last bytes back until all are checked, so nobody
+// gets the whole of an object that is a different one.
+type object struct {
+	in   io.ReadCloser
+	want domain.Descriptor
+	left int64
+	sum  hash.Hash
+	err  error // what every further Read returns
+}
+
+func (o *object) Read(p []byte) (int, error) {
+	if o.err != nil || len(p) == 0 {
+		return 0, o.err
+	}
+	n := 0
+	if o.left > 0 {
+		var err error
+		n, err = o.in.Read(p[:min(int64(len(p)), o.left)])
+		o.sum.Write(p[:n])
+		o.left -= int64(n)
+		if o.left > 0 {
+			if err != nil {
+				o.err = o.failure(err)
+			}
+			return n, o.err
+		}
+	}
+	if o.err = o.check(); !errors.Is(o.err, io.EOF) {
+		return 0, o.err
+	}
+	return n, io.EOF
+}
+
+// check returns io.EOF if the object ends here and is the one that is wanted.
+func (o *object) check() error {
+	// One byte more shows that it is too long.
+	switch _, err := io.ReadFull(o.in, make([]byte, 1)); {
+	case err == nil:
+		return o.failure(io.EOF)
+	case !errors.Is(err, io.EOF):
+		return o.failure(err)
+	}
+	if "sha256:"+hex.EncodeToString(o.sum.Sum(nil)) != o.want.Digest {
+		return o.failure(io.EOF)
+	}
+	return io.EOF
+}
+
+// failure is the error of an object that ended with err, and shouldn't have.
+func (o *object) failure(err error) error {
+	if errors.Is(err, io.EOF) {
+		return fmt.Errorf("object %s has other bytes: %w", o.want.Digest, domain.ErrInvalid)
+	}
+	return fmt.Errorf("object %s: %w: %w", o.want.Digest, domain.ErrUnavailable, err)
+}
+
+func (o *object) Close() error { return o.in.Close() }

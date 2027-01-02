@@ -142,7 +142,7 @@ func (s *service) open() {
 	secrets, clock := secretfiles.New(s.dir), func() time.Time { return s.clock }
 	s.store, s.authority = store, &authority{Store: store}
 	registry, peers := factory.New(store, secrets), peer.New(store, secrets)
-	catalogs := armory.New(s.catalogs, s.dir)
+	catalogs := armory.New(s.catalogs)
 	s.imports = app.NewImporter(peers, catalogs, registry)
 	if s.alerts == nil {
 		s.alerts = &alertLog{}
