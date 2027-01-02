@@ -8,11 +8,9 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -20,7 +18,6 @@ import (
 	"math/big"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -236,22 +233,8 @@ func allow(t *testing.T, db string) {
 // issuer is an OIDC issuer. It returns its URL and a token for user:<sub>.
 func issuer(t *testing.T, sub string) (url, token string) {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	must(t, err)
-	point, err := key.PublicKey.Bytes() // 4, x and y
-	must(t, err)
-	text := base64.RawURLEncoding.EncodeToString
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(obj{"keys": []obj{{"kty": "EC", "crv": "P-256", "alg": "ES256", "x": text(point[1:33]), "y": text(point[33:])}}})
-	}))
-	t.Cleanup(server.Close)
-	claims, err := json.Marshal(obj{"iss": server.URL, "sub": sub, "aud": "starport", "exp": time.Now().Add(time.Hour).Unix()})
-	must(t, err)
-	signed := text([]byte(`{"alg":"ES256"}`)) + "." + text(claims)
-	sum := sha256.Sum256([]byte(signed))
-	r, s, err := ecdsa.Sign(rand.Reader, key, sum[:])
-	must(t, err)
-	return server.URL, signed + "." + text(append(r.FillBytes(make([]byte, 32)), s.FillBytes(make([]byte, 32))...))
+	i := newIDP(t)
+	return i.URL, i.token(i.URL, sub, "starport")
 }
 
 func TestCertificateListener(t *testing.T) {
