@@ -17,6 +17,8 @@ import (
 	armoryv1 "github.com/Work-Fort/Proto/gen/go/workfort/armory/v1"
 	starportv1 "github.com/Work-Fort/Proto/gen/go/workfort/starport/v1"
 	"github.com/Work-Fort/Proto/wire"
+
+	"github.com/Work-Fort/Starport/internal/domain"
 )
 
 const (
@@ -66,6 +68,9 @@ func Install(project string, app App, in Inputs) (change Change, notes []string,
 	problem := func(format string, args ...any) { problems = append(problems, clean(fmt.Sprintf(format, args...))) }
 	entry, container := app.Entry, app.Entry.GetContainer()
 
+	if entry.GetSecurityScan().GetInstallsPaused() { // Starport asks the catalog again
+		problem(domain.ProblemInstallsPaused)
+	}
 	if app.Source.ID == "" {
 		problem("--catalog-id is needed: the ID that Pylon gave the catalog. With --pylon-url it is looked up")
 	}

@@ -26,7 +26,7 @@ var (
 )
 
 // ArtifactImport asks for one image of a published release in a catalog to be copied to
-// Factory. Unlike Catalog, which is only shown, it has something done.
+// Factory. Unlike Catalog, which only says where a release is from, it has something done.
 type ArtifactImport struct {
 	Catalog     string `json:"catalog"`
 	Entry       string `json:"entry"`
@@ -121,6 +121,8 @@ type CatalogRelease struct {
 	ID          string // empty if the catalog delivers no images of it
 	BaseURL     string // where the objects are
 	Images      []CatalogImage
+	// Paused says that the catalog pauses new installs, because of a serious problem.
+	Paused bool
 }
 
 // CatalogImage is the image of a release for one platform.
@@ -139,6 +141,12 @@ type Descriptor struct {
 
 // Hex is the digest without its algorithm.
 func (d Descriptor) Hex() string { return strings.TrimPrefix(d.Digest, "sha256:") }
+
+// InstallsPaused is the error for an app whose new installs are paused. field has the digest
+// of its entry.
+func InstallsPaused(field string) error {
+	return &FieldError{Field: field, Problem: ProblemInstallsPaused, Kind: ErrInstallsPaused}
+}
 
 // Find returns the image that import n asks for. It fails with what doesn't fit.
 func (r CatalogRelease) Find(n int, a ArtifactImport) (CatalogImage, error) {

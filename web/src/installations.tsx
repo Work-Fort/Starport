@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { ComponentHealth, DatabaseState, IngressBindingState, type IngressBinding, type Installation, type InstallationStatus, type ManagedDatabase } from '@workfort/proto';
+import { ComponentHealth, DatabaseState, IngressBindingState, type AdvisoryFeed, type IngressBinding, type Installation, type InstallationStatus, type ManagedDatabase } from '@workfort/proto';
 import type { JSX } from '@solidjs/web';
 import { createMemo, createSignal, For, Show, untrack, useContext } from 'solid-js';
 import { createKeys, type APIError, type Client, type Ref } from './client';
@@ -8,6 +8,7 @@ import { binding, database, kind, UNKNOWN, visibility, type Color } from './form
 import { Link, NavContext } from './nav';
 import { mayCreate, type ProjectAccess } from './permissions';
 import { createQuery } from './query';
+import { LOOK, PROBLEM, serious } from './security';
 import { createStatuses } from './statuses';
 import { count, databaseOf, healthy, issues, major, MISSING_SECRETS, overall, restarts, UNHEALTHY, type Counts } from './summary';
 import { ActionDialog, Button, Choice, isJSON, JSONText, Loading, Notice, PAGE_SIZE, Pages, Remark, State, Text, Trouble } from './ui';
@@ -98,7 +99,7 @@ export function Installations(props: { client: Client }) {
   const writable = () => projects().filter(mayCreate).map((p) => p.project_id);
   const found = createMemo(() => (answer().data?.items ?? []).filter((i) => matches(i, search())));
   const statuses = createStatuses(props.client, () => answer().data?.items ?? []);
-  const counts = createMemo(() => (statuses.complete() ? count(found(), statuses.of) : undefined));
+  const counts = createMemo(() => (statuses.complete() ? count(found(), statuses.of, statuses.advisories) : undefined));
   const pages = () => Math.max(1, Math.ceil(found().length / PAGE_SIZE));
   const at = () => Math.min(page(), pages());
   const shown = createMemo(() => found().slice((at() - 1) * PAGE_SIZE, at() * PAGE_SIZE));
@@ -201,7 +202,7 @@ export function Installations(props: { client: Client }) {
               >
                 <void-card-grid style="--void-card-grid-min: 21rem">
                   <For each={shown()} keyed={(i: Installation) => i.installationId}>
-                    {(i) => <AppCard client={props.client} installation={i()} status={statuses.of(i())} />}
+                    {(i) => <AppCard client={props.client} installation={i()} status={statuses.of(i())} advisories={statuses.advisories(i())} />}
                   </For>
                 </void-card-grid>
               </Show>
@@ -281,7 +282,7 @@ function Strip(props: { counts: Counts | undefined }) {
 }
 
 /** One app. The whole card is a link to it. */
-function AppCard(props: { client: Client; installation: Installation; status: InstallationStatus | undefined }) {
+function AppCard(props: { client: Client; installation: Installation; status: InstallationStatus | undefined; advisories: AdvisoryFeed | undefined }) {
   const i = () => props.installation;
   const status = () => props.status;
   const components = () => status()?.components ?? [];
@@ -312,6 +313,12 @@ function AppCard(props: { client: Client; installation: Installation; status: In
       </void-card-header>
       <void-card-body>
         <void-stack gap="inside">
+          <Show when={serious(props.advisories)}>
+            <void-stack gap="tight">
+              <State is={PROBLEM} />
+              <Quiet>{LOOK}</Quiet>
+            </void-stack>
+          </Show>
           <void-description-list style="--void-description-list-rule-edge: none">
             <dl>
               <div>

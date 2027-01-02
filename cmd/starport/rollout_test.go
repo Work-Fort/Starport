@@ -213,6 +213,8 @@ func (c *cloud) servePylon(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		switch r.Method + " " + r.URL.Path {
+		case "GET /api/catalog-sources": // a request that names a catalog looks whether it pauses installs
+			answer(200, obj{"catalog_sources": []obj{}})
 		case "GET /v1/routes/rt_1":
 			answer(200, obj{"route": g.route})
 		case "GET /v1/endpoints/ep_1":

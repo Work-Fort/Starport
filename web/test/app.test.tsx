@@ -842,3 +842,101 @@ describe('the errors', () => {
     expect(buttons('Try again')).toHaveLength(1);
   });
 });
+
+describe('security advisories', () => {
+  const advisory = (id: string, severity: string, more: object = {}) => ({
+    advisory_id: id, advisory_version: 1, status: 'ADVISORY_STATUS_ACTIVE', entry_kind: 'CATALOG_ENTRY_KIND_CONTAINER_APP', entry_id: 'wiki',
+    severity: `SECURITY_SCAN_SEVERITY_${severity}`, summary: `${id} needs an update.`, published_at: '2026-12-20T09:00:00Z', updated_at: '2026-12-20T09:00:00Z', ...more,
+  });
+  const advise = (...advisories: object[]) => {
+    instead = ({ path }) => (path === `${WIKI}/advisories` ? { schema_version: 1, generated_at: '2026-12-21T11:45:00Z', advisories } : undefined);
+  };
+  const LOOK = 'Nothing was removed, please take a look.';
+  const TITLE = 'A serious problem was found in this version';
+  const head = () => facts(el.querySelector('void-page-head')!);
+
+  it('are on the card of an installation, which still says how it runs', async () => {
+    advise(advisory('CVE-1', 'CRITICAL'));
+    await open();
+    const states = [...card('Team wiki').querySelectorAll('void-state')].map((s) => [s.textContent!.trim(), s.getAttribute('color')]);
+    expect(states[0]).toEqual(['Running', 'success']);
+    expect(states[1]).toEqual(['Problem found', 'error']);
+    expect(card('Team wiki').textContent).toContain(LOOK);
+    expect(cards().filter((c) => c.textContent!.includes(LOOK))).toHaveLength(1);
+  });
+
+  it('count toward what needs attention only if one is serious', async () => {
+    advise(advisory('CVE-1', 'CRITICAL'), advisory('CVE-2', 'LOW'));
+    await open();
+    // The advisory didn't stop it: it still runs.
+    expect(strip()).toMatchObject({ Running: '1', 'Needs attention': '1' });
+    await type('blog', el);
+    expect(strip()).toMatchObject({ Running: '0', 'Needs attention': '0' });
+    unmount(el);
+    // Something else that is wrong doesn't count it twice.
+    instead = (call) => (call.path === `${WIKI}/advisories` ? { schema_version: 1, generated_at: '2026-12-21T11:45:00Z', advisories: [advisory('CVE-1', 'HIGH')] } : troubled(call));
+    await open();
+    expect(strip()).toMatchObject({ Running: '0', 'Needs attention': '1' });
+    unmount(el);
+    advise(advisory('CVE-1', 'MEDIUM'), advisory('CVE-2', 'LOW'), advisory('CVE-3', 'INFO'));
+    await open();
+    expect(strip()).toMatchObject({ Running: '1', 'Needs attention': '0' });
+  });
+
+  it('are on the page of an installation, with what was found', async () => {
+    advise(advisory('CVE-1', 'CRITICAL', { fixed_version: '1.2.1' }), advisory('CVE-2', 'MEDIUM'));
+    await open(WIKI);
+    const notice = [...el.querySelectorAll('void-alert')].find((a) => a.querySelector('void-alert-title')!.textContent === TITLE)!;
+    expect(notice.getAttribute('color')).toBe('error');
+    expect(notice.querySelector('void-alert-description')!.textContent).toBe(
+      "It is in your Fort. Nothing was removed or turned off there, so please take a look. New people can't install it until the problem is fixed.",
+    );
+    expect(head()).toMatchObject({ State: 'Running', 'Security check': 'Problem found', Checked: expect.stringContaining('2026') });
+    const found = part('What the security check found');
+    expect([...found.querySelectorAll('void-state')].map((s) => [s.textContent!.trim(), s.getAttribute('color')])).toEqual([['Serious', 'error'], ['Small', 'warning']]);
+    expect(found.textContent).toContain('CVE-2 needs an update.');
+    expect(found.textContent!.split('Update to 1.2.1.')).toHaveLength(2);
+    expect(found.textContent!.split('Update to')).toHaveLength(2); // only where there is a fix
+    expect(buttons('Stop')).toHaveLength(1); // nothing else changed
+    expect(changes()).toEqual([]);
+  });
+
+  it('are only notes if all are small', async () => {
+    advise(advisory('CVE-1', 'MEDIUM', { fixed_version: '1.2.1' }), advisory('CVE-2', 'LOW'), advisory('CVE-3', 'INFO'));
+    await open(WIKI);
+    expect(head()).toMatchObject({ 'Security check': 'Passed with notes', Checked: expect.stringContaining('2026') });
+    expect(text()).not.toContain(TITLE);
+    const found = part('What the security check found');
+    expect([...found.querySelectorAll('void-state')].map((s) => s.textContent!.trim())).toEqual(['Small', 'Small', 'Small']);
+    expect(found.textContent).toContain('Update to 1.2.1.');
+    unmount(el);
+    await open();
+    expect(text()).not.toContain('Problem found');
+    expect(text()).not.toContain(LOOK);
+  });
+
+  it.each(['HIGH', 'UNSPECIFIED', 'FROM_THE_FUTURE'])('are serious if one is %s', async (severity) => {
+    advise(advisory('CVE-1', 'LOW'), advisory('CVE-2', severity));
+    await open(WIKI);
+    expect(head()['Security check']).toBe('Problem found');
+    expect(text()).toContain(TITLE);
+  });
+
+  it('never call an installation safe', async () => {
+    // Nothing is known about it.
+    instead = ({ path }) => (path === `${WIKI}/advisories` ? { schema_version: 1 } : undefined);
+    await open(WIKI);
+    expect(head()['Security check']).toBe('Not checked yet');
+    expect(head()).not.toHaveProperty('Checked');
+    unmount(el);
+    // No advisory is about it, which is no promise. The same goes if they can't be read.
+    for (const answer of [{ schema_version: 1, generated_at: '2026-12-21T11:45:00Z' }, [503, {}]]) {
+      instead = ({ path }) => (path === `${WIKI}/advisories` ? answer : undefined);
+      await open(WIKI);
+      expect(head()).not.toHaveProperty('Security check');
+      expect(text()).not.toContain('Passed');
+      expect(text()).not.toContain(TITLE);
+      unmount(el);
+    }
+  });
+});

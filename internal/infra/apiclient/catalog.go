@@ -13,6 +13,8 @@ import (
 	armoryv1 "github.com/Work-Fort/Proto/gen/go/workfort/armory/v1"
 	pylonv1 "github.com/Work-Fort/Proto/gen/go/workfort/pylon/v1"
 	"github.com/Work-Fort/Proto/wire"
+
+	"github.com/Work-Fort/Starport/internal/domain"
 )
 
 // Source is a catalog. The ID is that of Pylon, and empty if it isn't known.
@@ -127,7 +129,9 @@ func (a App) text() *Text {
 	release := e.GetReleaseArtifacts()
 	t.details("ID", e.GetId(), "Name", e.GetLabel(), "Version", e.GetVersion(), "About", e.GetTagline(), "Category", e.GetCategory(),
 		"Tags", strings.Join(e.GetTags(), ", "), "Author", e.GetAuthor().GetName(), "License", e.GetLicense(), "Source", e.GetRepoUrl(), "Docs", e.GetDocsUrl(),
-		"Catalog", a.Source.label(), "Entry digest", e.GetEntryDigest(), "Release", release.GetReleaseId(), "Port", fmt.Sprint(e.GetContainer().GetPort()))
+		"Catalog", a.Source.label(), "Entry digest", e.GetEntryDigest(), "Release", release.GetReleaseId(), "Port", fmt.Sprint(e.GetContainer().GetPort()),
+		"Security check", securityCheck(e.GetSecurityScan()), "Checked", e.GetSecurityScan().GetScannedAt())
+	t.findings(e.GetSecurityScan())
 	t.section("Images", []string{"PLATFORM", "SIZE", "DIGEST"}, rows(release.GetPlatforms(), func(p *armoryv1.ReleaseArtifactPlatform) []string {
 		return []string{p.GetPlatform(), size(p.GetTotalSizeBytes()), p.GetPlatformManifestDigest()}
 	}))
@@ -137,6 +141,9 @@ func (a App) text() *Text {
 	t.section("Volumes", []string{"NAME", "PATH", "KIND", "NEEDED", "ABOUT"}, rows(e.GetContainer().GetVolumes(), func(v *armoryv1.CatalogVolume) []string {
 		return []string{v.GetName(), v.GetMountPath(), v.GetKind(), yes(!optional(v)), v.GetDescription()}
 	}))
+	if e.GetSecurityScan().GetInstallsPaused() {
+		t.Notes = append(t.Notes, domain.ProblemInstallsPaused)
+	}
 	if len(release.GetPlatforms()) == 0 {
 		t.Notes = append(t.Notes, "The catalog delivers no image of this app, so it can't be installed.")
 	}

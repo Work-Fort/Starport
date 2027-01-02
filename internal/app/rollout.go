@@ -44,7 +44,11 @@ func (r *rollout) run(ctx context.Context) error {
 	}
 	importing := len(r.op.Imports) > 0 && !r.op.Imported
 	if importing {
-		if err := r.imports.ensure(ctx, r.op, r.enrollment, r.fence); err != nil {
+		have, err := installed(ctx, r.store, r.i)
+		if err != nil {
+			return err
+		}
+		if err := r.imports.ensure(ctx, r.op, have, r.enrollment, r.fence); err != nil {
 			return fmt.Errorf("import the images: %w", err)
 		}
 	}

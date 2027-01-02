@@ -7,6 +7,7 @@ import { APIError, type Page, type PageRequest } from './client';
 import { on } from './events';
 import { short, UNKNOWN, type Color, type Named } from './format';
 import { createQuery, type Answer } from './query';
+import { isPaused, PAUSED, TITLE } from './security';
 
 export type { Color };
 
@@ -323,7 +324,8 @@ export function ActionDialog(props: {
       await props.run();
       if (!gone) props.onClose();
     } catch (err) {
-      if (!gone) setError(err instanceof Blocked ? { title: err.title, lines: err.problems } : { title: "That didn't work", lines: [problem(err)] });
+      if (!gone && isPaused(err)) setError({ title: TITLE, lines: [PAUSED] });
+      else if (!gone) setError(err instanceof Blocked ? { title: err.title, lines: err.problems } : { title: "That didn't work", lines: [problem(err)] });
     } finally {
       running = false;
       if (!gone) setBusy(false);

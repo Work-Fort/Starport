@@ -103,6 +103,7 @@ var (
 	failures = map[domain.FailureCode]*starportv1.StarportError{
 		domain.FailureDenied: {Code: starportv1.StarportErrorCode_STARPORT_ERROR_CODE_PERMISSION_DENIED,
 			Message: "The installation lacks an approval, or Factory or Nexus refused it."},
+		domain.FailurePaused: {Code: starportv1.StarportErrorCode_STARPORT_ERROR_CODE_PERMISSION_DENIED, Message: domain.ProblemInstallsPaused},
 		domain.FailureUnavailable: {Code: starportv1.StarportErrorCode_STARPORT_ERROR_CODE_UNAVAILABLE,
 			Message: "Something that Starport needs can't be reached or isn't set up."},
 		domain.FailureNotReady: {Code: starportv1.StarportErrorCode_STARPORT_ERROR_CODE_COMPONENT_NOT_READY,

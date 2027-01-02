@@ -134,7 +134,35 @@ func (s *Service) Submit(ctx context.Context, c domain.Change) (domain.Operation
 			}
 		}
 	}
+	if c.EnrollmentID != "" {
+		if err := s.unpaused(ctx, c); err != nil {
+			return domain.Operation{}, err
+		}
+	}
 	return s.store.Submit(ctx, c)
+}
+
+// unpaused refuses an app whose catalog pauses new installs right now, whatever the caller
+// saw there before. It comes last, so that only a request that could be accepted asks the
+// catalog.
+func (s *Service) unpaused(ctx context.Context, c domain.Change) error {
+	if s.imports == nil || c.Release == nil || c.Check() != nil { // the store says what is wrong
+		return nil
+	}
+	if _, err := s.store.Replay(ctx, c); !errors.Is(err, domain.ErrNotFound) {
+		return nil // it was accepted before, or the store refuses it
+	}
+	have := ""
+	if c.Kind == domain.OperationRollout {
+		i, err := s.installation(ctx, c.ProjectID, c.Installation)
+		if err != nil {
+			return err
+		}
+		if have, err = installed(ctx, s.store, i); err != nil {
+			return unavailable(err)
+		}
+	}
+	return s.imports.unpaused(ctx, c, have)
 }
 
 // enrollment returns the enrollment of the installation that c is about, or will

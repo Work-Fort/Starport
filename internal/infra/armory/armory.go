@@ -18,6 +18,7 @@ import (
 
 	armoryv1 "github.com/Work-Fort/Proto/gen/go/workfort/armory/v1"
 	"github.com/Work-Fort/Proto/wire"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/Work-Fort/Starport/internal/domain"
 )
@@ -28,13 +29,16 @@ const (
 	stall = time.Minute
 )
 
-// Client implements domain.Catalogs.
+// Client implements domain.Catalogs and domain.AdvisoryFeeds.
 type Client struct {
 	http *http.Client
 	dir  string
 }
 
-var _ domain.Catalogs = (*Client)(nil)
+var (
+	_ domain.Catalogs      = (*Client)(nil)
+	_ domain.AdvisoryFeeds = (*Client)(nil)
+)
 
 // New returns a Client that connects with transport, or as usual if that is nil. Objects
 // are in dir until they are removed, or where temporary files are if that is empty.
@@ -51,12 +55,22 @@ func New(transport http.RoundTripper, dir string) *Client {
 
 // get returns the body at address, which ends with an error if nothing arrives for a while.
 func (c *Client) get(ctx context.Context, address string) (io.ReadCloser, error) {
+	in, _, err := c.ask(ctx, address, http.Header{})
+	return in, err
+}
+
+// errUnchanged is that the body is still the one that the request named.
+var errUnchanged = errors.New("it hasn't changed")
+
+// ask is get with headers, and also returns those of the answer.
+func (c *Client) ask(ctx context.Context, address string, header http.Header) (io.ReadCloser, http.Header, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
 		cancel()
-		return nil, fmt.Errorf("the address of the catalog is %w", domain.ErrInvalid)
+		return nil, nil, fmt.Errorf("the address of the catalog is %w", domain.ErrInvalid)
 	}
+	req.Header = header
 	res, err := c.http.Do(req)
 	if err != nil {
 		cancel()
@@ -64,17 +78,20 @@ func (c *Client) get(ctx context.Context, address string) (io.ReadCloser, error)
 		if errors.As(err, &u) {
 			err = u.Err // without the address
 		}
-		return nil, fmt.Errorf("%w: %w", domain.ErrUnavailable, err)
+		return nil, nil, fmt.Errorf("%w: %w", domain.ErrUnavailable, err)
 	}
 	if res.StatusCode != http.StatusOK {
 		cancel()
 		_ = res.Body.Close()
 		if res.StatusCode == http.StatusNotFound || res.StatusCode == http.StatusGone {
-			return nil, domain.ErrNotFound
+			return nil, nil, domain.ErrNotFound
 		}
-		return nil, fmt.Errorf("%w: it answered %d", domain.ErrUnavailable, res.StatusCode)
+		if res.StatusCode == http.StatusNotModified && header.Get("If-None-Match") != "" {
+			return nil, nil, errUnchanged
+		}
+		return nil, nil, fmt.Errorf("%w: it answered %d", domain.ErrUnavailable, res.StatusCode)
 	}
-	return &body{res.Body, cancel, time.AfterFunc(stall, cancel)}, nil
+	return &body{res.Body, cancel, time.AfterFunc(stall, cancel)}, res.Header, nil
 }
 
 type body struct {
@@ -99,7 +116,8 @@ type Catalog = armoryv1.Catalog
 
 // Catalog reads the catalog at an address.
 func (c *Client) Catalog(ctx context.Context, address string) (*Catalog, error) {
-	in, err := c.get(ctx, address)
+	// A cache on the way may have one from before new installs were paused.
+	in, _, err := c.ask(ctx, address, http.Header{"Cache-Control": {"no-cache"}})
 	if errors.Is(err, domain.ErrNotFound) {
 		// That there is no catalog says nothing about the app.
 		return nil, fmt.Errorf("the catalog isn't there: %w", domain.ErrUnavailable)
@@ -107,16 +125,24 @@ func (c *Client) Catalog(ctx context.Context, address string) (*Catalog, error) 
 	if err != nil {
 		return nil, fmt.Errorf("catalog: %w", err)
 	}
-	defer in.Close() //nolint:errcheck // only read from
-	raw, err := io.ReadAll(io.LimitReader(in, maxCatalog+1))
-	if err != nil || len(raw) > maxCatalog {
-		return nil, fmt.Errorf("the catalog was cut off: %w", domain.ErrUnavailable)
-	}
 	catalog := &Catalog{}
-	if err := wire.Unmarshal(raw, catalog); err != nil || catalog.GetSchemaVersion() != 1 {
+	if err := read(in, catalog); err != nil || catalog.GetSchemaVersion() != 1 {
 		return nil, fmt.Errorf("the catalog can't be read: %w", domain.ErrUnavailable)
 	}
 	return catalog, nil
+}
+
+// read reads a message and closes in.
+func read(in io.ReadCloser, m proto.Message) error {
+	defer in.Close() //nolint:errcheck // only read from
+	raw, err := io.ReadAll(io.LimitReader(in, maxCatalog+1))
+	if err != nil {
+		return err
+	}
+	if len(raw) > maxCatalog {
+		return errors.New("it is too large")
+	}
+	return wire.Unmarshal(raw, m)
 }
 
 // Release implements domain.Catalogs.
@@ -130,7 +156,8 @@ func (c *Client) Release(ctx context.Context, from domain.CatalogSource, entry s
 			continue
 		}
 		binding := app.GetReleaseArtifacts()
-		out := domain.CatalogRelease{EntryDigest: app.GetEntryDigest(), ID: binding.GetReleaseId(), BaseURL: binding.GetArtifactBaseUrl()}
+		out := domain.CatalogRelease{EntryDigest: app.GetEntryDigest(), ID: binding.GetReleaseId(), BaseURL: binding.GetArtifactBaseUrl(),
+			Paused: app.GetSecurityScan().GetInstallsPaused()}
 		for _, p := range binding.GetPlatforms() {
 			out.Images = append(out.Images, domain.CatalogImage{Platform: p.GetPlatform(),
 				Manifest: domain.Descriptor{MediaType: p.GetManifestMediaType(), Digest: p.GetPlatformManifestDigest(), Size: p.GetManifestSizeBytes()},

@@ -7,6 +7,7 @@ import {
   IngressBindingState,
   InstallationDesiredState,
   InstallationLifecycleState,
+  type AdvisoryFeed,
   type ComponentStatus,
   type IngressBinding,
   type Installation,
@@ -14,6 +15,7 @@ import {
   type ManagedDatabase,
 } from '@workfort/proto';
 import { binding, database, health, lifecycle, pin, upstreamTLS, type Color, type Named } from './format';
+import { serious } from './security';
 
 export const UNHEALTHY: Named = { label: 'Unhealthy', color: 'error' };
 export const MISSING_SECRETS: Named = { label: 'Missing secrets', color: 'error' };
@@ -82,8 +84,9 @@ export function healthy(components: readonly ComponentStatus[]): Named {
 }
 
 export interface Counts {
-  /** Those that run well. The others that run need attention. */
+  /** Those that run well. A security advisory doesn't stop an app, so these may need attention too. */
   running: number;
+  /** Those with something wrong, or with a serious security advisory. Small advisories are only notes. */
   attention: number;
   deploying: number;
   databases: number;
@@ -91,13 +94,18 @@ export interface Counts {
   databasesFailed: number;
 }
 
-export function count(items: readonly Installation[], of: (i: Installation) => InstallationStatus | undefined): Counts {
+export function count(
+  items: readonly Installation[],
+  of: (i: Installation) => InstallationStatus | undefined,
+  advisories: (i: Installation) => AdvisoryFeed | undefined,
+): Counts {
   const n: Counts = { running: 0, attention: 0, deploying: 0, databases: 0, databasesFailed: 0 };
   for (const i of items) {
     if (i.uninstalledAt) continue;
     const status = of(i);
-    if (issues(i, status).length > 0) n.attention++;
-    else if ((status ?? i).lifecycleState === InstallationLifecycleState.RUNNING) n.running++;
+    const troubled = issues(i, status).length > 0;
+    if (troubled || serious(advisories(i))) n.attention++;
+    if (!troubled && (status ?? i).lifecycleState === InstallationLifecycleState.RUNNING) n.running++;
     if (status?.currentOperationId) n.deploying++;
     const db = databaseOf(i, status);
     if (!db) continue;

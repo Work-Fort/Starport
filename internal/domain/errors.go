@@ -80,6 +80,13 @@ func denied(field, problem string) error {
 	return &FieldError{Field: field, Problem: problem, Kind: ErrPermissionDenied}
 }
 
+// ProblemInstallsPaused is what people are told about ErrInstallsPaused. The words are those
+// of the web UI.
+const ProblemInstallsPaused = "A serious problem was found in this version. Installing is paused until the problem is fixed."
+
+// ErrInstallsPaused is the ErrPermissionDenied of an app whose catalog pauses new installs.
+var ErrInstallsPaused = fmt.Errorf("new installs are paused: %w", ErrPermissionDenied)
+
 // StaleGenerationError is the ErrStale of a request based on an old generation.
 type StaleGenerationError struct{ Current int64 }
 

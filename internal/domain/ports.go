@@ -5,6 +5,7 @@ package domain
 import (
 	"context"
 	"io"
+	"time"
 )
 
 // Pinger checks that a dependency answers.
@@ -64,6 +65,8 @@ type InstallationStore interface {
 	// OpenTask returns the task that hasn't ended, or ErrNotFound.
 	OpenTask(ctx context.Context, id InstallationID) (Task, error)
 	JobRun(ctx context.Context, id JobRunID) (JobRun, error)
+	// Advisories returns what is kept of a catalog's feed: nothing if there never was one.
+	Advisories(ctx context.Context, source string) (KnownAdvisories, error)
 	Bindings(ctx context.Context, id InstallationID) ([]IngressBinding, error)
 	Lists
 }
@@ -90,6 +93,8 @@ type Cursor struct {
 type InstallationReader interface {
 	Installation(ctx context.Context, id InstallationID) (Installation, error)
 	Revision(ctx context.Context, id RevisionID) (Revision, error)
+	// LatestRevision returns the newest revision of an installation, or ErrNotFound.
+	LatestRevision(ctx context.Context, id InstallationID) (Revision, error)
 	// OpenOperation returns the operation that hasn't ended, or ErrNotFound.
 	OpenOperation(ctx context.Context, id InstallationID) (Operation, error)
 	Units(ctx context.Context, id InstallationID) ([]Unit, error)
@@ -187,10 +192,38 @@ type CatalogApprovals interface {
 type Catalogs interface {
 	// Release returns the published release of an app, or ErrNotFound.
 	Release(ctx context.Context, from CatalogSource, entry string) (CatalogRelease, error)
+	// Paused reports whether new installs of an app are paused right now. It fails with
+	// ErrNotFound if the catalog doesn't have the app.
+	Paused(ctx context.Context, from CatalogSource, entry string) (bool, error)
 	// Fetch gets a manifest or, with blob, another object below base. What it returns has
 	// exactly the size and digest of d. It fails with ErrNotFound if there is no such
 	// object, and with ErrInvalid if it is a different one.
 	Fetch(ctx context.Context, base string, d Descriptor, blob bool) (Fetched, error)
+}
+
+// AdvisoryFeeds reads what catalogs say about the security of all that they ever published.
+// What is installed is never sent: everyone gets the same file.
+type AdvisoryFeeds interface {
+	// Advisories returns the whole feed, or nil if it is still the one with etag. A failure
+	// never means that there are no advisories; ErrNotFound is that the catalog has no feed.
+	Advisories(ctx context.Context, from CatalogSource, etag string) (*AdvisoryFeed, error)
+}
+
+// AdvisoryStore keeps advisories, and who was warned about them.
+type AdvisoryStore interface {
+	InstallationReader
+	// KnownAdvisories is Advisories of InstallationStore, but without the ETag if it is that
+	// of another address.
+	KnownAdvisories(ctx context.Context, from CatalogSource) (KnownAdvisories, error)
+	// SaveAdvisories records that the catalog was asked at a time, and its feed unless that
+	// is nil. An advisory older than the one that is kept changes nothing, and none goes.
+	// Those of a catalog that moved to another address are replaced.
+	SaveAdvisories(ctx context.Context, from CatalogSource, feed *AdvisoryFeed, at time.Time) error
+	// AddAlert records an alert, and reports whether it is new.
+	AddAlert(ctx context.Context, a Alert) (bool, error)
+	// PresentInstallations returns up to limit installations that weren't uninstalled, whose
+	// ID is above after, by ID.
+	PresentInstallations(ctx context.Context, after InstallationID, limit int) ([]Installation, error)
 }
 
 // Fetched is an object that was checked. Whoever has it must remove it.

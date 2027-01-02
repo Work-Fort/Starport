@@ -3,7 +3,7 @@ module github.com/Work-Fort/Starport
 go 1.27.5
 
 require (
-	github.com/Work-Fort/Proto v0.203.0
+	github.com/Work-Fort/Proto v0.213.0
 	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/google/uuid v1.6.0
 	github.com/jackc/pgx/v5 v5.14.1

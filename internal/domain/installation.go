@@ -116,6 +116,7 @@ type FailureCode string
 // The failure codes.
 const (
 	FailureDenied         FailureCode = "permission_denied"
+	FailurePaused         FailureCode = "installs_paused"
 	FailureUnavailable    FailureCode = "unavailable"
 	FailureNotReady       FailureCode = "component_not_ready"
 	FailureSecretsMissing FailureCode = "secrets_missing"
@@ -134,6 +135,7 @@ func FailureOf(err error) FailureCode {
 		err  error
 		code FailureCode
 	}{
+		{ErrInstallsPaused, FailurePaused}, // also an ErrPermissionDenied
 		{ErrPermissionDenied, FailureDenied},
 		{ErrSingleWriter, FailureSingleWriter},
 		{ErrOutcomeUnknown, FailureOutcomeUnknown},
