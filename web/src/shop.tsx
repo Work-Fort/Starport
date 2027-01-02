@@ -398,7 +398,7 @@ function AppPage(props: { client: Client; app: App; about: JSX.Element }) {
                   <td>{yes(isSecret(v) ? needsSecret(v) : (v.required ?? false))}</td>
                   <td>{yes(isSecret(v))}</td>
                   <td>{v.default || NONE}</td>
-                  <td>{v.description || NONE}</td>
+                  <About of={v} />
                 </tr>
               )}
             </Part>
@@ -423,7 +423,7 @@ function AppPage(props: { client: Client; app: App; about: JSX.Element }) {
                   </td>
                   <td>{v.kind}</td>
                   <td>{yes(!optional(v))}</td>
-                  <td>{v.description || NONE}</td>
+                  <About of={v} />
                 </tr>
               )}
             </Part>
@@ -452,6 +452,9 @@ function AppPage(props: { client: Client; app: App; about: JSX.Element }) {
     </>
   );
 }
+
+/** What something is for. It wraps, unlike the other cells, so that the table needs no scrolling. */
+const About = (props: { of: { description: string } }) => <td style="white-space: normal">{props.of.description || NONE}</td>;
 
 /** A table with its title, if there is anything in it. */
 function Part<T>(props: { title: string; items: readonly T[] | undefined; head: JSX.Element; children: (item: T) => JSX.Element }) {

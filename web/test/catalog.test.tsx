@@ -240,6 +240,8 @@ describe('the app catalog', () => {
     // What the catalog leaves out is said in a word.
     expect([...el.querySelectorAll('tr')].find((row) => row.textContent!.includes('SIGNING_KEY'))!.querySelectorAll('td')[3]!.textContent).toBe('None');
     expect(text()).not.toContain('—');
+    // Only what a variable is for wraps: it is what makes the table too wide.
+    expect([...[...el.querySelectorAll('tr')].find((row) => row.textContent!.includes('SIGNING_KEY'))!.querySelectorAll('td')].map((d) => d.style.whiteSpace)).toEqual(['', '', '', '', 'normal']);
     // Links are the catalog's: only those to websites are links.
     expect([...el.querySelectorAll('a[target]')].map((a) => a.getAttribute('href'))).toEqual(['https://example.com/wiki']);
   });

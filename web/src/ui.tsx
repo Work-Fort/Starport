@@ -204,14 +204,21 @@ export function Beside(props: { what: JSX.Element; children: JSX.Element }) {
   );
 }
 
-/** A message. Warnings and errors draw a sign of their own; `icon` is for the others. */
+/**
+ * A message. Warnings and errors draw a sign of their own; `icon` is for the
+ * others. void-alert has no place for it, so it goes where the sign would be,
+ * with the same room: the title and what is below it start under each other.
+ */
 export function Notice(props: { color: Color; title: string; icon?: JSX.Element; children?: JSX.Element }) {
   return (
-    <void-alert color={props.color}>
+    <void-alert color={props.color} style={props.icon ? 'padding-inline-start: calc(var(--void-container-padding) + 1.25rem + var(--void-space-3))' : undefined}>
       <void-alert-title>
-        <Show when={props.icon} fallback={props.title}>
-          <Beside what={props.icon}>{props.title}</Beside>
+        <Show when={props.icon}>
+          <span style="position: absolute; inset-block-start: var(--void-space-3); inset-inline-start: var(--void-container-padding); display: grid; place-items: center; inline-size: 1.25rem; block-size: 1lh">
+            {props.icon}
+          </span>
         </Show>
+        {props.title}
       </void-alert-title>
       <void-alert-description>{props.children}</void-alert-description>
     </void-alert>
