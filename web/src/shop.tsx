@@ -27,13 +27,15 @@ import {
 } from './catalog';
 import { APIError, createKeys, type Client, type Ref } from './client';
 import { on } from './events';
+import { Findings } from './findings';
 import { bytes, lifecycle, operation } from './format';
 import { BUSY } from './installation';
 import { Link } from './nav';
 import { mayCreate } from './permissions';
 import { createQuery } from './query';
 import type { AppRef } from './route';
-import { ActionDialog, Beside, Blocked, Button, Choice, Dots, JSONDetails, Lines, Loading, Notice, PAGE_SIZE, Pages, Short, Table, Text, Trouble } from './ui';
+import { checked, FOUND, ofScan, PAUSED, result, TITLE, WAIVED } from './security';
+import { ActionDialog, Beside, Blocked, Button, Choice, Dots, JSONDetails, Lines, Loading, Notice, PAGE_SIZE, Pages, Short, State, Table, Text, Trouble } from './ui';
 
 const REPOSITORY = "Container Images repository ID where Apps will store this app's image (for example, img_...).";
 const BLOCKED = "Can't install this app yet";
@@ -273,12 +275,17 @@ function AppPage(props: { client: Client; app: App; about: JSX.Element }) {
   const [asking, setAsking] = createSignal(false);
   const [accepted, setAccepted] = createSignal<Accepted | undefined>(undefined);
   const against = obstacles(e);
+  const scan = e.securityScan;
+  const paused = scan?.installsPaused ?? false;
+  const problems = ofScan(scan);
   const made = website(e.author?.url);
   const links = [
     { name: 'Code', to: website(e.repoUrl) },
     { name: 'Documentation', to: website(e.docsUrl) },
   ].filter((l) => l.to);
   const facts: { name: string; value: JSX.Element }[] = [
+    { name: 'Security check', value: <State is={result(scan)} /> },
+    { name: 'Checked', value: scan && checked(scan.scannedAt) },
     { name: 'Source', value: app.source.name || app.source.url },
     { name: 'Version', value: e.version },
     { name: 'Made by', value: e.author?.name && (made ? <Outside to={made}>{e.author.name}</Outside> : e.author.name) },
@@ -305,7 +312,7 @@ function AppPage(props: { client: Client; app: App; about: JSX.Element }) {
       <AppHead name={label(e)} entry={e}>
         <void-actions>
           <Show when={writable().length > 0}>
-            <Button variant="filled" disabled={against.length > 0} onPress={() => setAsking(true)}>
+            <Button variant="filled" disabled={paused || against.length > 0} onPress={() => setAsking(true)}>
               Install
             </Button>
           </Show>
@@ -316,6 +323,16 @@ function AppPage(props: { client: Client; app: App; about: JSX.Element }) {
         <Show when={accepted()} keyed>
           {(a: Accepted) => <Following client={props.client} accepted={a} />}
         </Show>
+        <Show when={paused}>
+          <Notice color="error" title={TITLE}>
+            {PAUSED}
+          </Notice>
+        </Show>
+        <Show when={scan?.waiverDisclosure}>
+          <Notice color="warning" title={WAIVED.label}>
+            {scan!.waiverDisclosure}
+          </Notice>
+        </Show>
         <Show when={against.length > 0}>
           <Notice color="warning" title={BLOCKED}>
             <Lines items={against} />
@@ -323,6 +340,14 @@ function AppPage(props: { client: Client; app: App; about: JSX.Element }) {
         </Show>
         <void-split ratio="2:1">
           <void-stack gap="group">
+            <Show when={problems.length > 0}>
+              <void-section>
+                <void-section-head>
+                  <h2>{FOUND}</h2>
+                </void-section-head>
+                <Findings items={problems} />
+              </void-section>
+            </Show>
             <Show when={e.description}>
               <void-section>
                 <void-section-head>

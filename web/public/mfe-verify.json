@@ -22,6 +22,10 @@
       "file": "wiki-status.json"
     },
     {
+      "path": "/api/v1/projects/prj_docs/installations/spi_wiki01/advisories",
+      "file": "wiki-advisories.json"
+    },
+    {
       "path": "/api/v1/projects/prj_docs/installations/spi_wiki01/revisions",
       "file": "wiki-revisions.json"
     },
@@ -44,6 +48,10 @@
     {
       "path": "/api/v1/projects/prj_web/installations/spi_blog01/status",
       "file": "blog-status.json"
+    },
+    {
+      "path": "/api/v1/projects/prj_web/installations/spi_blog01/advisories",
+      "file": "blog-advisories.json"
     }
   ],
   "journeys": [

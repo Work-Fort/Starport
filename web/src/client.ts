@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { create, fromJson, type DescMessage, type JsonValue, type MessageInitShape, type MessageShape } from '@bufbuild/protobuf';
 import {
+  AdvisoryFeedSchema,
   CatalogSchema,
   CreateDatabaseBackupRequestSchema,
   CreateInstallationRequestSchema,
@@ -194,6 +195,8 @@ export function createClient(apiBase: string) {
     },
     installation: (r: Ref, signal?: AbortSignal) => ask(InstallationSchema, one(r), signal),
     status: (r: Ref, signal?: AbortSignal) => ask(InstallationStatusSchema, `${one(r)}/status`, signal),
+    /** The known security problems of an installation. Starport compares it with the catalogs. */
+    advisories: (r: Ref, signal?: AbortSignal) => ask(AdvisoryFeedSchema, `${one(r)}/advisories`, signal),
     operation: (r: Ref, operation: string, signal?: AbortSignal) =>
       ask(OperationSchema, `${one(r)}/operations/${encodeURIComponent(operation)}`, signal),
     revisions: async (r: Ref, page: PageRequest, signal?: AbortSignal): Promise<Page<ReleaseRevision>> => {

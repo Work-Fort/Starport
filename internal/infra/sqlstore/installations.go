@@ -363,7 +363,7 @@ func (q querier) checkCredential(ctx context.Context, id domain.InstallationID, 
 }
 
 func (q querier) addRevision(ctx context.Context, c domain.Change, o *domain.Operation) error {
-	document, err := json.Marshal(c.Release.WithDefaults())
+	document, err := json.Marshal(c.Release.WithProvenance(c.Imports).WithDefaults())
 	if err != nil {
 		return err
 	}

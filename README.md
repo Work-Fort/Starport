@@ -251,7 +251,7 @@ starport revisions rollout --project prj_1 spi_1 --file release.json
 | Command | |
 |---|---|
 | `projects list` | the projects that you may read, and your permissions |
-| `installations list`, `get`, `status` | `list --include-uninstalled` also has those that were uninstalled |
+| `installations list`, `get`, `status`, `advisories` | `list --include-uninstalled` also has those that were uninstalled |
 | `revisions list`, `get` | |
 | `operations list`, `get` | |
 | `database backups` | |
@@ -349,6 +349,10 @@ Without `--wait` the answer is the operation that was accepted. The app doesn't 
 With `--wait` the ID of the operation is on standard error at once, and `--json` prints
 `{"operation", "status"}` in the end. The installation has no ingress; a rollout adds it.
 
+`catalog show` has the result of the app's security check. While its catalog pauses new installs
+because of a serious problem, `install` is refused. `installations advisories` shows the known
+[problems](#security) of what is installed.
+
 ## Structure
 
 | Package | |
@@ -371,7 +375,8 @@ backup or ad hoc job is under way, nothing else is.
 <a id="import-images"></a>
 **Imports:** `artifact_imports` of a new installation or a rollout names images that an
 Armory catalog delivers, and the Factory repositories they go to. Starport copies them
-there before it pins or starts anything. A `catalog_source` is only shown, and copies nothing.
+there before it pins or starts anything. A `catalog_source` copies nothing: it says where a
+release came from, for the [security advisories](#security). Without one it is taken from the imports.
 
 - The catalog must be one that Pylon lists at `GET /api/catalog-sources`, so `pylon_url`
   is needed. Any other is refused (`403`), and if Pylon gives no answer nothing is
@@ -385,6 +390,28 @@ there before it pins or starts anything. A `catalog_source` is only shown, and c
   operation fails, and its error names the `field`.
 - Layers are on disk while they are copied, where temporary files are (`TMPDIR`). There must be
   room for the images of two operations at once.
+
+<a id="security"></a>
+**Security of installed apps:** a catalog can pause new installs of an app, and has a feed of
+advisories about everything that it ever published.
+
+- A request for an app of a catalog asks it at that moment whether new installs are paused
+  (`installs_paused`), whatever the caller saw before: the Armory at `api/v1/apps/<id>` beside
+  `catalog.json`, or the catalog if it is only a file. Then the request is refused (`403`), and its
+  error names the `entry_digest`. The worker looks again before it copies anything. Installs go on
+  once the catalog has a fixed release, or a waiver for that digest.
+- If the catalog gives no answer, a request with `artifact_imports` is accepted, and waits until the
+  worker can read the catalog. One that only names a `catalog_source` needs nothing from there, and goes on.
+- Nothing that is installed is stopped, changed or removed. It can also be rolled out again with the
+  same entry, started and rolled back.
+- Starport reads `advisories.json` beside each catalog that Pylon lists: when it starts, every 15
+  minutes, and within a minute after the machine slept. It compares them itself with the
+  `catalog_source` and the image digests of each installation. The request is the same whatever is
+  installed, has no credentials, and follows no redirect.
+- `GET /api/v1/projects/{project}/installations/{installation}/advisories` has those about one
+  installation, as an `AdvisoryFeed` of Work-Fort/Proto. `generated_at` is when they were last compared. Without it
+  nothing is known, as for a release without the digest of its entry: that is never safe.
+- Each advisory is logged once for an installation, as a warning.
 
 **Reconciliation:** each change of an installation raises its generation, and
 records an operation in the same transaction. Every 5 seconds the reconciler goes on
@@ -549,7 +576,7 @@ It also finds [apps in catalogs](#apps-from-a-catalog) and installs them, by the
 `starport install`. Which catalogs the Fort approves comes from Pylon's `GET /api/catalog-sources`,
 which the UI asks for at `/forts/<fort>/api/catalog-sources`, beside the services. The browser
 reads each catalog itself and without credentials, so the catalog has to allow that with
-`Access-Control-Allow-Origin`.
+`Access-Control-Allow-Origin`. The [security advisories](#security) come from Starport.
 
 `GET /api/v1/projects` tells callers in which projects they may read something, and which
 permissions they have there. Without any the list is empty:

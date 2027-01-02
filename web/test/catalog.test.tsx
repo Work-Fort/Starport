@@ -236,7 +236,7 @@ describe('the app catalog', () => {
     for (const what of ['1.2.0', 'Example apps', 'linux/arm64', '2 KiB', 'SIGNING_KEY', 'Who signs people in']) expect(text()).toContain(what);
     expect([...el.querySelectorAll('h2')].map((h) => h.textContent)).toEqual(['About', 'Images', 'Variables']); // it has no volumes
     const facts = el.querySelector('void-split > void-card:last-child void-description-list')!;
-    expect([...facts.querySelectorAll('dt')].map((d) => d.textContent)).toEqual(['Source', 'Version', 'Made by', 'License', 'Links', 'Tags']);
+    expect([...facts.querySelectorAll('dt')].map((d) => d.textContent)).toEqual(['Security check', 'Source', 'Version', 'Made by', 'License', 'Links', 'Tags']);
     // What the catalog leaves out is said in a word.
     expect([...el.querySelectorAll('tr')].find((row) => row.textContent!.includes('SIGNING_KEY'))!.querySelectorAll('td')[3]!.textContent).toBe('None');
     expect(text()).not.toContain('—');
@@ -249,6 +249,69 @@ describe('the app catalog', () => {
     expect(parsePlace(placeHref('home', at))).toEqual(at);
     expect(parsePlace('/starport/catalog')).toEqual({ view: 'catalog' });
     expect(parsePlace('/starport/catalog/one')).toEqual({ view: 'installations' });
+  });
+});
+
+describe('the security check of an app', () => {
+  const counts = { critical: 0, high: 0, medium: 0, low: 0, info: 0 };
+  const scan = (more: object) => ({ status: 'passed', scanned_at: '2027-01-02T03:04:05Z', severity_counts: counts, missing_coverage: [], waived: false, installs_paused: false, ...more });
+  const facts = () => Object.fromEntries([...el.querySelectorAll('void-split > void-card dl > div')].map((d) => [d.querySelector('dt')!.textContent, d.querySelector('dd')!]));
+  const disabled = () => (button('Install') as unknown as { disabled: boolean }).disabled;
+  const TITLE = 'A serious problem was found in this version';
+
+  it.each([
+    ['Passed', 'success', scan({})],
+    ['Passed with notes', 'success', scan({ status: 'advisories' })],
+    ['Problem found', 'error', scan({ status: 'failed', installs_paused: true })],
+    ['Allowed with a known problem', 'warning', scan({ status: 'failed', waived: true, waiver_disclosure: 'It is never reached.' })],
+    ['Check is out of date', 'default', scan({ status: 'outdated' })],
+    ['Check did not finish', 'default', scan({ status: 'inconclusive' })],
+    ['Not checked yet', 'default', undefined],
+    ['Not checked yet', 'default', scan({ status: 'from_the_future' })],
+    // A pass isn't one while installing is paused.
+    ['Problem found', 'error', scan({ installs_paused: true })],
+  ])('says %s (%s)', async (label, color, security_scan) => {
+    publish(wiki({ security_scan }));
+    await open(PAGE);
+    const state = facts()['Security check']!.querySelector('void-state')!;
+    expect([state.textContent!.trim(), state.getAttribute('color')]).toEqual([label, color]);
+    expect('Checked' in facts()).toBe(security_scan !== undefined);
+    // Only a serious problem keeps it from being installed.
+    const paused = (security_scan as { installs_paused?: boolean } | undefined)?.installs_paused ?? false;
+    expect(disabled()).toBe(paused);
+    expect(alerts().includes(TITLE)).toBe(paused);
+    expect(text()).not.toContain('—');
+  });
+
+  it('pauses installing, and shows what was found as plain text', async () => {
+    const finding = (code: string, severity: string, more: object = {}) => ({ code, category: 'vulnerability', severity: `SECURITY_SCAN_SEVERITY_${severity}`, summary: `${code} is bad <b>here</b>`, ...more });
+    publish(wiki({ security_scan: scan({ status: 'failed', installs_paused: true, findings: [finding('CVE-1', 'CRITICAL', { component: 'openssl@3.0.1', location: '/usr/lib', remediation: 'Update openssl.' }), finding('CVE-2', 'LOW'), finding('CVE-3', 'NEW')] }) }));
+    await open(PAGE);
+    const notice = alert(TITLE)!;
+    expect(notice.getAttribute('color')).toBe('error');
+    expect(notice.querySelector('void-alert-description')!.textContent).toBe('Installing is paused until the problem is fixed.');
+    await press('Install');
+    expect(dialog()).toBeNull();
+    const section = [...el.querySelectorAll('void-section')].find((s) => s.querySelector('h2')?.textContent === 'What the security check found')!;
+    expect([...section.querySelectorAll('void-state')].map((s) => [s.textContent!.trim(), s.getAttribute('color')])).toEqual([['Serious', 'error'], ['Small', 'warning'], ['Serious', 'error']]);
+    for (const what of ['CVE-1 is bad <b>here</b>', 'openssl@3.0.1 · /usr/lib', 'Update openssl.']) expect(section.textContent).toContain(what);
+  });
+
+  it('shows the reason of an exception', async () => {
+    publish(wiki({ security_scan: scan({ status: 'failed', waived: true, waiver_disclosure: 'It is never reached.' }) }));
+    await open(PAGE);
+    expect(alert('Allowed with a known problem')!.textContent).toContain('It is never reached.');
+  });
+
+  it('believes Starport when the catalog that it read was too old', async () => {
+    publish(wiki({ security_scan: scan({}) }));
+    await open(PAGE);
+    await press('Install');
+    await complete();
+    accept = () => [403, { code: 'STARPORT_ERROR_CODE_PERMISSION_DENIED', message: 'paused', field: 'artifact_imports[0].entry_digest' }];
+    await submit();
+    expect(alerts(dialog()!)).toEqual([TITLE]);
+    expect(dialog()!.textContent).toContain('Installing is paused until the problem is fixed.');
   });
 });
 

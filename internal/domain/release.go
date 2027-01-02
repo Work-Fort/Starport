@@ -170,7 +170,8 @@ type Release struct {
 	Catalog       *Catalog      `json:"catalog,omitempty"`
 }
 
-// Catalog says which catalog entry a release was made from. It is only shown.
+// Catalog says which catalog entry a release was made from. It has nothing copied; security
+// advisories are found by it.
 type Catalog struct {
 	ID      string `json:"id,omitempty"`
 	Entry   string `json:"entry,omitempty"`

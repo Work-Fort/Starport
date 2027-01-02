@@ -59,6 +59,13 @@ func (a *API) installations(mux *http.ServeMux, identify Identify) {
 		}
 		return toStatus(s), nil
 	})
+	handle("GET "+one+"/advisories", http.StatusOK, func(c call) (proto.Message, error) {
+		w, err := a.Service.Warnings(c.Context(), c.who, c.project, c.id)
+		if err != nil {
+			return nil, err
+		}
+		return toAdvisories(w), nil
+	})
 	handle("GET "+one+"/revisions/{revision}", http.StatusOK, func(c call) (proto.Message, error) {
 		r, err := a.Service.Revision(c.Context(), c.who, c.project, c.id, domain.RevisionID(c.PathValue("revision")))
 		if err != nil {

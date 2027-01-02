@@ -1,5 +1,5 @@
-github.com/Work-Fort/Proto v0.203.0 h1:kUfaCK631ZdXxQoFKXMu8Dhe4B/v2cTUieVbn2uoVw8=
-github.com/Work-Fort/Proto v0.203.0/go.mod h1:1wTnVnVo1B7hNASQFwBfsbFXd09rQsmNz7JbuD/opz4=
+github.com/Work-Fort/Proto v0.212.1-0.20270102040139-5adf682d2676 h1:gO7Nkk865P6pSmSfUOwy4tSJcqYSmJkMsfV+mBmw8IY=
+github.com/Work-Fort/Proto v0.212.1-0.20270102040139-5adf682d2676/go.mod h1:1wTnVnVo1B7hNASQFwBfsbFXd09rQsmNz7JbuD/opz4=
 github.com/cpuguy83/go-md2man/v2 v2.0.6/go.mod h1:oOW0eioCTA6cOiMLiUPZOpcVxMig6NIQQ7OS05n1F4g=
 github.com/davecgh/go-spew v1.1.0/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/dustin/go-humanize v1.1.0 h1:dbKTrvD0klcbBV/h4AWJdMuZogJACoMlvWIWZ5b2xWg=

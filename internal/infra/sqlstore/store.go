@@ -61,6 +61,7 @@ var (
 	_ domain.TaskStore          = (*Store)(nil)
 	_ domain.JobStore           = (*Store)(nil)
 	_ domain.Approvals          = (*Store)(nil)
+	_ domain.AdvisoryStore      = (*Store)(nil)
 )
 
 // IsPostgres reports whether db is a PostgreSQL URL and not a file.

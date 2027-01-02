@@ -43,12 +43,14 @@ type importWorld struct {
 	writable map[string]bool   // by repository; those that aren't in here don't exist
 	calls    []string          // everything that was downloaded, uploaded and pinned
 	hold     chan struct{}     // blobs aren't delivered before it is closed
+	requests []*http.Request   // as they reached the public
 }
 
 func (w *importWorld) RoundTrip(r *http.Request) (*http.Response, error) {
 	w.mu.Lock()
 	address := r.URL.String()
 	w.calls = append(w.calls, r.Method+" "+address)
+	w.requests = append(w.requests, r)
 	content, ok := w.public[address]
 	hold := w.hold
 	w.mu.Unlock()
@@ -63,8 +65,15 @@ func (w *importWorld) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 	}
 	rec := httptest.NewRecorder()
-	if !ok {
+	etag := `"` + digestOf(content) + `"`
+	switch {
+	case !ok:
 		rec.WriteHeader(http.StatusNotFound)
+	case r.Header.Get("If-None-Match") == etag:
+		rec.WriteHeader(http.StatusNotModified)
+		return rec.Result(), nil
+	default:
+		rec.Header().Set("ETag", etag)
 	}
 	_, _ = rec.WriteString(content)
 	return rec.Result(), nil
@@ -344,6 +353,10 @@ const (
 	notPermitted    = "STARPORT_ERROR_CODE_PERMISSION_DENIED"
 )
 
+// looks is what an accepted request for the app does: it looks whether new installs are paused,
+// at the Armory and then, as that is only a file here, in the catalog.
+var looks = []string{"GET https://apps.example/api/v1/apps/wiki", "GET " + catalogURL}
+
 func TestCatalogSourceAloneTransfersNothing(t *testing.T) {
 	t.Parallel()
 	bothWays(t, func(w *importWorld, submit func(int, obj) obj) {
@@ -352,8 +365,10 @@ func TestCatalogSourceAloneTransfersNothing(t *testing.T) {
 		op := submit(202, obj{"release": r})
 		must(t, w.settle())
 		w.expectState(op, "SUCCEEDED", "", "")
-		calls := w.made()
-		if slices.ContainsFunc(calls, func(c string) bool { return !strings.HasPrefix(c, "pin ") }) || w.asked > 0 {
+		// Apart from that it only looks whether new installs are paused. That it can't tell, since
+		// there is no catalog here, stops nothing.
+		calls := slices.DeleteFunc(w.made(), func(c string) bool { return slices.Contains(looks, c) })
+		if slices.ContainsFunc(calls, func(c string) bool { return !strings.HasPrefix(c, "pin ") }) || w.asked != 1 {
 			w.Errorf("it did %v, and asked Pylon %d times", calls, w.asked)
 		}
 	})
@@ -366,7 +381,7 @@ func TestImportFromArmoryToFactory(t *testing.T) {
 		w.deliver("linux/amd64", i)
 		w.blobs["web@"+digestOf("layer one")] = "layer one"
 		op := submit(202, obj{"release": releaseOf(i), "artifact_imports": []obj{intent("web", i)}})
-		if calls := w.made(); len(calls) > 0 {
+		if calls := w.made(); !slices.Equal(calls, looks) {
 			w.Errorf("the request itself did %v", calls)
 		}
 		w.nexus.received = func(call string) { // nothing of it is made before it is pinned
@@ -413,7 +428,13 @@ func TestStarportEnforcesPylonApprovedCatalogSources(t *testing.T) {
 			submit(503, body)
 		}
 		w.edit(func() { w.pylon = 0 })
+		if calls := w.made(); len(calls) > 0 {
+			w.Errorf("the refused requests did %v", calls)
+		}
 		op := submit(202, body) // the key wasn't used up
+		if calls := w.made(); !slices.Equal(calls, looks) {
+			w.Errorf("the accepted request did %v", calls)
+		}
 		// It is removed before the worker gets to it.
 		w.edit(func() { w.sources = nil })
 		_ = w.settle()
@@ -875,6 +896,12 @@ func TestContractImportTransfers(t *testing.T) {
 					}
 				}
 				op := w.api(202, "ann", "POST", "prj_a/installations", body)
+				// The request looked whether new installs are paused, which is no part of the import.
+				for _, call := range w.made() {
+					if at := c.Catalog.Source.URL; call != "GET "+at && !strings.HasPrefix(call, "GET "+strings.TrimSuffix(at, "catalog.json")+"api/v1/apps/") {
+						t.Errorf("the request itself did %s", call)
+					}
+				}
 				_ = w.Pass(t.Context())
 				calls := w.made()
 				if c.Error == nil {

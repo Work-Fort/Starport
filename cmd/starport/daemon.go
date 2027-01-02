@@ -34,6 +34,8 @@ import (
 const (
 	shutdownTimeout = 10 * time.Second
 	reconcileEvery  = 5 * time.Second
+	// advisoryTick is how soon after the machine slept the security advisories are read.
+	advisoryTick = time.Minute
 )
 
 // runDaemon serves until ctx ends or a listener fails. The database closes after
@@ -72,7 +74,8 @@ func runDaemon(ctx context.Context, cfg *config.Config) (err error) {
 	peers := peer.New(store, secrets)
 	runs := runtimeOf(engine, store, secrets, peers)
 	registry := factory.New(store, secrets)
-	imports := app.NewImporter(peers, armory.New(nil, ""), registry)
+	catalogs := armory.New(nil, "")
+	imports := app.NewImporter(peers, catalogs, registry)
 	service := app.NewService(store, store, store).Limit(runs.check).Import(imports)
 	api := &httpapi.API{Health: app.NewHealth(store), Version: Version, Service: service, Tasks: app.NewTasks(service, store), UI: webui.Files()}
 	// The background work ends before the database closes.
@@ -103,6 +106,9 @@ func runDaemon(ctx context.Context, cfg *config.Config) (err error) {
 		imports.Wait() // they use the database
 	})
 	background.Go(func() { worker.Run(ctx, reconcileEvery) })
+	background.Go(func() {
+		app.NewAdvisoryWatcher(peers, catalogs, store, time.Now, slog.Default()).Run(ctx, advisoryTick)
+	})
 
 	servers := []*http.Server{api.Server(cfg.Addr)}
 	if certificates != nil {

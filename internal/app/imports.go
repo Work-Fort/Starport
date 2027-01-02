@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"slices"
 	"sync"
 	"time"
@@ -20,6 +21,8 @@ const (
 	importGrace = 2 * time.Second
 	// maxTransfers is how many imports run at once: each needs disk space for what it copies.
 	maxTransfers = 2
+	// pauseTimeout is how long a request waits for a catalog to say whether installs are paused.
+	pauseTimeout = 10 * time.Second
 )
 
 // Importer copies images from catalogs to Factory, but only those that a request asks for
@@ -90,6 +93,51 @@ func (m *Importer) approved(ctx context.Context, imports []domain.ArtifactImport
 	return nil
 }
 
+// unpaused fails with ErrInstallsPaused if the catalog of an app in c pauses its new installs.
+// The entry with the digest have is installed already, and may be rolled out again.
+//
+// If the catalog can't say, c goes on. The images of an import aren't copied before the worker
+// has read the catalog again, which also looks at this. A release that only names its catalog
+// gets nothing from there, and could leave the name out.
+func (m *Importer) unpaused(ctx context.Context, c domain.Change, have string) error {
+	type app struct{ catalog, entry, digest, field string }
+	var apps []app
+	for n, a := range c.Imports {
+		apps = append(apps, app{a.Catalog, a.Entry, a.EntryDigest, domain.ImportField(n, "entry_digest")})
+	}
+	if from := c.Release.Catalog; from != nil && len(apps) == 0 && from.ID != "" && from.Entry != "" {
+		apps = append(apps, app{from.ID, from.Entry, from.Digest, "release.catalog_source.entry_digest"})
+	}
+	apps = slices.DeleteFunc(apps, func(a app) bool { return have != "" && a.digest == have })
+	if len(apps) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, pauseTimeout)
+	defer cancel()
+	sources, err := m.sources(ctx)
+	if err != nil {
+		slog.Warn("whether installs are paused isn't known", "err", err)
+		return nil
+	}
+	asked := map[[2]string]bool{}
+	for _, a := range apps {
+		source, ok := sources[a.catalog]
+		if key := [2]string{a.catalog, a.entry}; !ok || asked[key] {
+			continue
+		} else {
+			asked[key] = true
+		}
+		paused, err := m.catalogs.Paused(ctx, source, a.entry)
+		if err != nil && !errors.Is(err, domain.ErrNotFound) {
+			slog.Warn("whether installs are paused isn't known", "catalog", a.catalog, "err", err)
+		}
+		if paused {
+			return domain.InstallsPaused(a.field)
+		}
+	}
+	return nil
+}
+
 // writable checks that images may be written where each import wants to.
 func (m *Importer) writable(ctx context.Context, e domain.Enrollment, imports []domain.ArtifactImport) error {
 	var checked []string
@@ -110,8 +158,9 @@ func (m *Importer) writable(ctx context.Context, e domain.Enrollment, imports []
 	return nil
 }
 
-// ensure has the imports of op done. It fails with ErrNotReady while they go on.
-func (m *Importer) ensure(ctx context.Context, op domain.Operation, e domain.Enrollment, fence func(context.Context) error) error {
+// ensure has the imports of op done. The entry with the digest have is installed already, so
+// it doesn't matter whether new installs of it are paused. It fails with ErrNotReady while they go on.
+func (m *Importer) ensure(ctx context.Context, op domain.Operation, have string, e domain.Enrollment, fence func(context.Context) error) error {
 	if m == nil {
 		return fmt.Errorf("this Starport doesn't import: %w", domain.ErrUnavailable)
 	}
@@ -130,7 +179,7 @@ func (m *Importer) ensure(ctx context.Context, op domain.Operation, e domain.Enr
 			select {
 			case m.slots <- struct{}{}:
 				defer func() { <-m.slots }()
-				t.err = m.transfer(inner, op.Imports, e, fence)
+				t.err = m.transfer(inner, op.Imports, have, e, fence)
 			case <-inner.Done():
 				t.err = inner.Err()
 			}
@@ -183,14 +232,14 @@ type fetched map[string]struct {
 }
 
 // transfer checks the images of all imports before it uploads anything of the first one.
-func (m *Importer) transfer(ctx context.Context, imports []domain.ArtifactImport, e domain.Enrollment, fence func(context.Context) error) (err error) {
+func (m *Importer) transfer(ctx context.Context, imports []domain.ArtifactImport, have string, e domain.Enrollment, fence func(context.Context) error) (err error) {
 	sources, err := m.sources(ctx)
 	if err != nil {
 		return err
 	}
-	have := fetched{}
+	objects := fetched{}
 	defer func() {
-		for _, f := range have {
+		for _, f := range objects {
 			err = errors.Join(err, f.Remove())
 		}
 	}()
@@ -209,11 +258,14 @@ func (m *Importer) transfer(ctx context.Context, imports []domain.ArtifactImport
 			}
 			releases[key] = release
 		}
+		if release.Paused && a.EntryDigest != have {
+			return domain.InstallsPaused(domain.ImportField(n, "entry_digest"))
+		}
 		image, err := release.Find(n, a)
 		if err != nil {
 			return err
 		}
-		p, err := m.prepare(ctx, n, a, image, release.BaseURL, e, have)
+		p, err := m.prepare(ctx, n, a, image, release.BaseURL, e, objects)
 		if err != nil {
 			return misfit(n, err)
 		}
@@ -226,7 +278,7 @@ func (m *Importer) transfer(ctx context.Context, imports []domain.ArtifactImport
 			if err := fence(ctx); err != nil {
 				return err
 			}
-			if err := m.upload(ctx, e, p.image.Repository, d, have); err != nil {
+			if err := m.upload(ctx, e, p.image.Repository, d, objects); err != nil {
 				return misfit(p.n, fmt.Errorf("upload a blob: %w", err))
 			}
 		}

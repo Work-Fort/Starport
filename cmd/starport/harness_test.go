@@ -90,6 +90,8 @@ type service struct {
 	// catalogs is how catalogs are reached, if not as usual.
 	catalogs http.RoundTripper
 	imports  *app.Importer
+	watcher  *app.AdvisoryWatcher
+	alerts   *alertLog // outlives a restart
 }
 
 const appSuffix = "apps.example"
@@ -140,7 +142,12 @@ func (s *service) open() {
 	secrets, clock := secretfiles.New(s.dir), func() time.Time { return s.clock }
 	s.store, s.authority = store, &authority{Store: store}
 	registry, peers := factory.New(store, secrets), peer.New(store, secrets)
-	s.imports = app.NewImporter(peers, armory.New(s.catalogs, s.dir), registry)
+	catalogs := armory.New(s.catalogs, s.dir)
+	s.imports = app.NewImporter(peers, catalogs, registry)
+	if s.alerts == nil {
+		s.alerts = &alertLog{}
+	}
+	s.watcher = app.NewAdvisoryWatcher(peers, catalogs, store, clock, slog.New(slog.NewJSONHandler(s.alerts, nil)))
 	runs := runtimeOf(s.engine, store, secrets, peers)
 	s.worker = app.NewWorker(store, app.Runtimes{Databases: runs.databases, Jobs: runs.jobs, Secrets: secrets, Registry: registry, Now: clock})
 	var signer domain.UpstreamSigner

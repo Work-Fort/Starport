@@ -3,6 +3,7 @@ import {
   IngressBindingState,
   InstallationDesiredState,
   OperationState,
+  type AdvisoryFeed,
   type ComponentStatus,
   type IngressBinding,
   type Installation,
@@ -16,12 +17,14 @@ import { createEffect, createMemo, createSignal, For, Match, Show, Switch, untra
 import { APIError, createKeys, type Change, type Client, type Ref } from './client';
 import { DatabaseTab } from './database';
 import { on } from './events';
+import { Findings, InstalledProblem } from './findings';
 import { binding, database, desired, health, kind, lifecycle, moment, operation, pin, pinPurpose, pinSubject, UNKNOWN, upstreamTLS, visibility } from './format';
 import { Jobs, Operations, Revisions } from './history';
 import { Link, NavContext } from './nav';
 import { may, type Permission, type ProjectAccess } from './permissions';
 import { createQuery } from './query';
 import type { Tab } from './route';
+import { checked, FOUND, installed, ofFeed } from './security';
 import { databaseOf, healthy, issues, major, overall, restartColor, worst, type Issue } from './summary';
 import { ActionDialog, Button, isJSON, JSONText, Loading, MenuItem, More, Remark, Short, State, Table, Text, Trouble } from './ui';
 
@@ -32,6 +35,8 @@ export const IDLE = 30_000;
 export interface Seen {
   installation: Installation;
   status: InstallationStatus;
+  /** The security advisories about it. Undefined if they can't be read. */
+  advisories: AdvisoryFeed | undefined;
   access: ProjectAccess | undefined;
   /** What is under way. */
   open: Operation | undefined;
@@ -59,17 +64,18 @@ export function InstallationView(props: { client: Client; at: Ref; tab: Tab }) {
   const { answer, reload } = createQuery<Seen>(
     () => '',
     async (_, signal) => {
-      const [installation, status, all] = await Promise.all([
+      const [installation, status, all, advisories] = await Promise.all([
         props.client.installation(at, signal),
         props.client.status(at, signal),
         props.client.projects(signal),
+        props.client.advisories(at, signal).catch(() => undefined), // the rest is worth showing without them
       ]);
       const now = status.currentOperationId;
       if (watched && watched !== now) ended = await props.client.operation(at, watched, signal);
       const open = now ? await props.client.operation(at, now, signal) : undefined;
       if (open) ended = undefined;
       watched = now;
-      return { installation, status, access: all.projects.find((p) => p.project_id === at.project), open, ended };
+      return { installation, status, advisories, access: all.projects.find((p) => p.project_id === at.project), open, ended };
     },
     (seen) => (seen?.open ? BUSY : IDLE),
   );
@@ -77,6 +83,8 @@ export function InstallationView(props: { client: Client; at: Ref; tab: Tab }) {
   const seen = () => answer().data!;
   const i = () => seen().installation;
   const status = () => seen().status;
+  const advisories = () => seen().advisories;
+  const check = () => (advisories() && !i().uninstalledAt ? installed(advisories()!) : undefined);
   const allowed = (want: Permission) => may(answer().data?.access, at.id, want);
   const version = createMemo(() => {
     const s = answer().data;
@@ -130,6 +138,20 @@ export function InstallationView(props: { client: Client; at: Ref; tab: Tab }) {
                   <Short value={i().activeRevisionId} />
                 </dd>
               </div>
+              <Show when={check()}>
+                <div>
+                  <dt>Security check</dt>
+                  <dd>
+                    <State is={check()!} />
+                  </dd>
+                </div>
+              </Show>
+              <Show when={check() && checked(advisories()!.generatedAt)}>
+                <div>
+                  <dt>Checked</dt>
+                  <dd>{checked(advisories()!.generatedAt)}</dd>
+                </div>
+              </Show>
             </dl>
           </void-description-list>
         </Show>
@@ -162,6 +184,9 @@ export function InstallationView(props: { client: Client; at: Ref; tab: Tab }) {
         <Loading />
       </Show>
       <Show when={answer().data}>
+        <Show when={(advisories()?.advisories.length ?? 0) > 0}>
+          <InstalledProblem />
+        </Show>
         <Progress seen={seen()} />
         <void-tabs
           variant="underline"
@@ -177,7 +202,7 @@ export function InstallationView(props: { client: Client; at: Ref; tab: Tab }) {
           </void-tabs-list>
           <void-tabs-content value="overview">
             <Show when={props.tab === 'overview'}>
-              <Overview installation={i()} status={status()} manage={() => nav.go({ view: 'installation', ...at, tab: 'database' })} />
+              <Overview installation={i()} status={status()} advisories={advisories()} manage={() => nav.go({ view: 'installation', ...at, tab: 'database' })} />
             </Show>
           </void-tabs-content>
           <void-tabs-content value="revisions">
@@ -352,11 +377,16 @@ function Attention(props: { found: readonly Issue[] }) {
 }
 
 /** How the app is. What only matters when something is looked into is closed at first. */
-function Overview(props: { installation: Installation; status: InstallationStatus; manage: () => void }) {
+function Overview(props: { installation: Installation; status: InstallationStatus; advisories: AdvisoryFeed | undefined; manage: () => void }) {
   const db = () => databaseOf(props.installation, props.status);
   const found = () => issues(props.installation, props.status).filter((f) => f.topic !== 'State');
   const app = (
     <void-stack gap="stack">
+      <Show when={(props.advisories?.advisories.length ?? 0) > 0}>
+        <Part title={FOUND}>
+          <Findings items={ofFeed(props.advisories!)} />
+        </Part>
+      </Show>
       <Show when={found().length > 0}>
         <Attention found={found()} />
       </Show>
