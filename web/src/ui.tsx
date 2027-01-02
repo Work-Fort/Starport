@@ -203,17 +203,7 @@ export function Beside(props: { what: JSX.Element; children: JSX.Element }) {
   );
 }
 
-/** The triangle in front of what stops somebody. */
-export function Warning() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <path d="M12 3 2 20.5h20z" />
-      <path d="M12 10v4.5" />
-      <path d="M12 17.5h.01" />
-    </svg>
-  );
-}
-
+/** A message. Warnings and errors draw a sign of their own; `icon` is for the others. */
 export function Notice(props: { color: Color; title: string; icon?: JSX.Element; children?: JSX.Element }) {
   return (
     <void-alert color={props.color}>
@@ -310,7 +300,7 @@ export function ActionDialog(props: {
   children: JSX.Element;
 }) {
   const [busy, setBusy] = createSignal(false);
-  const [error, setError] = createSignal<{ title: string; lines: string[]; blocked?: boolean } | undefined>(undefined);
+  const [error, setError] = createSignal<{ title: string; lines: string[] } | undefined>(undefined);
   let running = false;
   let gone = false;
   onCleanup(() => {
@@ -326,7 +316,7 @@ export function ActionDialog(props: {
       await props.run();
       if (!gone) props.onClose();
     } catch (err) {
-      if (!gone) setError(err instanceof Blocked ? { title: err.title, lines: err.problems, blocked: true } : { title: "That didn't work", lines: [problem(err)] });
+      if (!gone) setError(err instanceof Blocked ? { title: err.title, lines: err.problems } : { title: "That didn't work", lines: [problem(err)] });
     } finally {
       running = false;
       if (!gone) setBusy(false);
@@ -345,7 +335,7 @@ export function ActionDialog(props: {
             <Show when={error()}>
               {/* In a long dialog it is out of sight, below what is being looked at. */}
               <div ref={(el) => requestAnimationFrame(() => el.scrollIntoView?.({ block: 'nearest' }))}>
-                <Notice color="error" title={error()!.title} icon={error()!.blocked ? <Warning /> : undefined}>
+                <Notice color="error" title={error()!.title}>
                   <Lines items={error()!.lines} />
                 </Notice>
               </div>

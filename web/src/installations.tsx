@@ -107,7 +107,7 @@ export function Installations(props: { client: Client }) {
   };
   return (
     <>
-      <void-page-head>
+      <void-page-head stack>
         <h1>Installations</h1>
         <void-actions>
           <Button onPress={refresh}>Refresh</Button>
