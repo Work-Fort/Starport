@@ -84,7 +84,7 @@ export function healthy(components: readonly ComponentStatus[]): Named {
 }
 
 export interface Counts {
-  /** Those that run well. The others that run need attention. */
+  /** Those that run well. A security advisory doesn't stop an app, so these may need attention too. */
   running: number;
   /** Those with something wrong, or with a serious security advisory. Small advisories are only notes. */
   attention: number;
@@ -103,8 +103,9 @@ export function count(
   for (const i of items) {
     if (i.uninstalledAt) continue;
     const status = of(i);
-    if (issues(i, status).length > 0 || serious(advisories(i))) n.attention++;
-    else if ((status ?? i).lifecycleState === InstallationLifecycleState.RUNNING) n.running++;
+    const troubled = issues(i, status).length > 0;
+    if (troubled || serious(advisories(i))) n.attention++;
+    if (!troubled && (status ?? i).lifecycleState === InstallationLifecycleState.RUNNING) n.running++;
     if (status?.currentOperationId) n.deploying++;
     const db = databaseOf(i, status);
     if (!db) continue;

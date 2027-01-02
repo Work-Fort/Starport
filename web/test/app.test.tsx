@@ -868,7 +868,8 @@ describe('security advisories', () => {
   it('count toward what needs attention only if one is serious', async () => {
     advise(advisory('CVE-1', 'CRITICAL'), advisory('CVE-2', 'LOW'));
     await open();
-    expect(strip()).toMatchObject({ Running: '0', 'Needs attention': '1' });
+    // The advisory didn't stop it: it still runs.
+    expect(strip()).toMatchObject({ Running: '1', 'Needs attention': '1' });
     await type('blog', el);
     expect(strip()).toMatchObject({ Running: '0', 'Needs attention': '0' });
     unmount(el);
