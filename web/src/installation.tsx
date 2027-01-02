@@ -24,7 +24,7 @@ import { Link, NavContext } from './nav';
 import { may, type Permission, type ProjectAccess } from './permissions';
 import { createQuery } from './query';
 import type { Tab } from './route';
-import { checked, FOUND, installed, ofFeed } from './security';
+import { checked, FOUND, installed, ofFeed, serious } from './security';
 import { databaseOf, healthy, issues, major, overall, restartColor, worst, type Issue } from './summary';
 import { ActionDialog, Button, isJSON, JSONText, Loading, MenuItem, More, Remark, Short, State, Table, Text, Trouble } from './ui';
 
@@ -184,7 +184,7 @@ export function InstallationView(props: { client: Client; at: Ref; tab: Tab }) {
         <Loading />
       </Show>
       <Show when={answer().data}>
-        <Show when={(advisories()?.advisories.length ?? 0) > 0}>
+        <Show when={serious(advisories())}>
           <InstalledProblem />
         </Show>
         <Progress seen={seen()} />

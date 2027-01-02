@@ -97,7 +97,7 @@ func (m *Importer) approved(ctx context.Context, imports []domain.ArtifactImport
 // The entry with the digest have is installed already, and may be rolled out again.
 //
 // If the catalog can't say, c goes on. The images of an import aren't copied before the worker
-// has read the catalog again, which also looks at this. A release that only names its catalog
+// has asked it again and got an answer. A release that only names its catalog
 // gets nothing from there, and could leave the name out.
 func (m *Importer) unpaused(ctx context.Context, c domain.Change, have string) error {
 	type app struct{ catalog, entry, digest, field string }
@@ -255,6 +255,14 @@ func (m *Importer) transfer(ctx context.Context, imports []domain.ArtifactImport
 		if !known {
 			if release, err = m.catalogs.Release(ctx, source, a.Entry); err != nil {
 				return misfit(n, fmt.Errorf("find the app: %w", err))
+			}
+			if a.EntryDigest != have {
+				// The catalog may be an old copy, so the Armory is asked too.
+				paused, err := m.catalogs.Paused(ctx, source, a.Entry)
+				if err != nil {
+					return misfit(n, fmt.Errorf("look whether installs are paused: %w", err))
+				}
+				release.Paused = release.Paused || paused
 			}
 			releases[key] = release
 		}

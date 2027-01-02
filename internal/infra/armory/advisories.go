@@ -29,21 +29,25 @@ func beside(catalog, path string) (string, error) {
 }
 
 // Paused implements domain.Catalogs. It asks the Armory itself, since a cache can have an older
-// catalog. One that is only a file has no such answer, and then the catalog counts.
+// catalog. One that is only a file doesn't have the address, and only then the catalog counts.
 func (c *Client) Paused(ctx context.Context, from domain.CatalogSource, entry string) (bool, error) {
 	address, err := beside(from.URL, "api/v1/apps/"+url.PathEscape(entry))
 	if err != nil {
 		return false, err
 	}
 	in, _, err := c.ask(ctx, address, http.Header{"Cache-Control": {"no-cache"}})
-	if err == nil {
-		out := &armoryv1.GetAppResponse{}
-		if err := read(in, out); err == nil && out.GetApp().GetApp().GetId() == entry {
-			return out.GetApp().GetApp().GetSecurityScan().GetInstallsPaused(), nil
-		}
+	if errors.Is(err, domain.ErrNotFound) {
+		release, err := c.Release(ctx, from, entry)
+		return release.Paused, err
 	}
-	release, err := c.Release(ctx, from, entry)
-	return release.Paused, err
+	if err != nil {
+		return false, fmt.Errorf("the app at the Armory: %w", err)
+	}
+	out := &armoryv1.GetAppResponse{}
+	if err := read(in, out); err != nil || out.GetApp().GetApp().GetId() != entry {
+		return false, fmt.Errorf("the app at the Armory can't be read: %w", domain.ErrUnavailable)
+	}
+	return out.GetApp().GetApp().GetSecurityScan().GetInstallsPaused(), nil
 }
 
 // Advisories implements domain.AdvisoryFeeds.

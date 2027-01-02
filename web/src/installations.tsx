@@ -8,7 +8,7 @@ import { binding, database, kind, UNKNOWN, visibility, type Color } from './form
 import { Link, NavContext } from './nav';
 import { mayCreate, type ProjectAccess } from './permissions';
 import { createQuery } from './query';
-import { LOOK, PROBLEM } from './security';
+import { LOOK, PROBLEM, serious } from './security';
 import { createStatuses } from './statuses';
 import { count, databaseOf, healthy, issues, major, MISSING_SECRETS, overall, restarts, UNHEALTHY, type Counts } from './summary';
 import { ActionDialog, Button, Choice, isJSON, JSONText, Loading, Notice, PAGE_SIZE, Pages, Remark, State, Text, Trouble } from './ui';
@@ -313,7 +313,7 @@ function AppCard(props: { client: Client; installation: Installation; status: In
       </void-card-header>
       <void-card-body>
         <void-stack gap="inside">
-          <Show when={(props.advisories?.advisories.length ?? 0) > 0}>
+          <Show when={serious(props.advisories)}>
             <void-stack gap="tight">
               <State is={PROBLEM} />
               <Quiet>{LOOK}</Quiet>

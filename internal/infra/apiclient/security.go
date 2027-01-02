@@ -3,6 +3,7 @@
 package apiclient
 
 import (
+	"slices"
 	"strings"
 
 	armoryv1 "github.com/Work-Fort/Proto/gen/go/workfort/armory/v1"
@@ -17,6 +18,8 @@ const (
 	checkOutdated = "Check is out of date"
 	checkBroken   = "Check did not finish"
 	checkNone     = "Not checked yet"
+
+	serious = "Serious"
 )
 
 // securityCheck is the result of a check. Only what is known to have passed did.
@@ -38,7 +41,7 @@ func securityCheck(s *armoryv1.CatalogSecurityScan) string {
 		return checkProblem
 	case "inconclusive":
 		return checkBroken
-	case "outdated":
+	case "stale", "outdated":
 		return checkOutdated
 	}
 	return checkNone
@@ -51,7 +54,7 @@ func severity(s armoryv1.SecurityScanSeverity) string {
 		armoryv1.SecurityScanSeverity_SECURITY_SCAN_SEVERITY_INFO:
 		return "Small"
 	}
-	return "Serious"
+	return serious
 }
 
 func (t *Text) findings(s *armoryv1.CatalogSecurityScan) {
@@ -68,8 +71,10 @@ func Advisories(r Ref) Resource {
 	return Resource{path: r.path("advisories"), layOut: as(func(t *Text, m *armoryv1.AdvisoryFeed) {
 		found := m.GetAdvisories()
 		switch {
-		case len(found) > 0:
+		case slices.ContainsFunc(found, func(a *armoryv1.SecurityAdvisory) bool { return severity(a.GetSeverity()) == serious }):
 			t.details("Security check", checkProblem, "Checked", m.GetGeneratedAt())
+		case len(found) > 0:
+			t.details("Security check", checkNotes, "Checked", m.GetGeneratedAt())
 		case m.GetGeneratedAt() == "":
 			t.details("Security check", checkNone)
 		default: // no promise that it is safe

@@ -397,11 +397,11 @@ advisories about everything that it ever published.
 
 - A request for an app of a catalog asks it at that moment whether new installs are paused
   (`installs_paused`), whatever the caller saw before: the Armory at `api/v1/apps/<id>` beside
-  `catalog.json`, or the catalog if it is only a file. Then the request is refused (`403`), and its
-  error names the `entry_digest`. The worker looks again before it copies anything. Installs go on
+  `catalog.json`, or the catalog if that is not found, so it is only a file. Then the request is refused (`403`), and its
+  error names the `entry_digest`. The worker asks again before it copies anything. Installs go on
   once the catalog has a fixed release, or a waiver for that digest.
 - If the catalog gives no answer, a request with `artifact_imports` is accepted, and waits until the
-  worker can read the catalog. One that only names a `catalog_source` needs nothing from there, and goes on.
+  worker has its answer. One that only names a `catalog_source` needs nothing from there, and goes on.
 - Nothing that is installed is stopped, changed or removed. It can also be rolled out again with the
   same entry, started and rolled back.
 - Starport reads `advisories.json` beside each catalog that Pylon lists: when it starts, every 15

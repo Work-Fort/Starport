@@ -44,6 +44,7 @@ type importWorld struct {
 	calls    []string          // everything that was downloaded, uploaded and pinned
 	hold     chan struct{}     // blobs aren't delivered before it is closed
 	requests []*http.Request   // as they reached the public
+	broken   string            // the public URL that answers 503
 }
 
 func (w *importWorld) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -52,7 +53,7 @@ func (w *importWorld) RoundTrip(r *http.Request) (*http.Response, error) {
 	w.calls = append(w.calls, r.Method+" "+address)
 	w.requests = append(w.requests, r)
 	content, ok := w.public[address]
-	hold := w.hold
+	hold, broken := w.hold, w.broken == address
 	w.mu.Unlock()
 	if r.Header.Get("Authorization") != "" {
 		w.Errorf("%s gets a credential", address)
@@ -67,6 +68,9 @@ func (w *importWorld) RoundTrip(r *http.Request) (*http.Response, error) {
 	rec := httptest.NewRecorder()
 	etag := `"` + digestOf(content) + `"`
 	switch {
+	case broken:
+		rec.WriteHeader(http.StatusServiceUnavailable)
+		return rec.Result(), nil
 	case !ok:
 		rec.WriteHeader(http.StatusNotFound)
 	case r.Header.Get("If-None-Match") == etag:
@@ -355,7 +359,7 @@ const (
 
 // looks is what an accepted request for the app does: it looks whether new installs are paused,
 // at the Armory and then, as that is only a file here, in the catalog.
-var looks = []string{"GET https://apps.example/api/v1/apps/wiki", "GET " + catalogURL}
+var looks = []string{"GET " + armoryURL, "GET " + catalogURL}
 
 func TestCatalogSourceAloneTransfersNothing(t *testing.T) {
 	t.Parallel()
@@ -394,7 +398,7 @@ func TestImportFromArmoryToFactory(t *testing.T) {
 		must(t, w.settle())
 		w.expectState(op, "SUCCEEDED", "", "")
 		calls := slices.DeleteFunc(w.made(), func(c string) bool { return c == "pin web "+digest("a") }) // to go back to
-		want := []string{"GET " + catalogURL, "GET " + objectURL(objectsURL, "manifests", i.digest()),
+		want := []string{"GET " + catalogURL, looks[0], looks[1], "GET " + objectURL(objectsURL, "manifests", i.digest()),
 			"GET " + objectURL(objectsURL, "blobs", digestOf(i.config)), "GET " + objectURL(objectsURL, "blobs", digestOf("layer two")),
 			"upload blob web " + digestOf(i.config), "upload blob web " + digestOf("layer two"), "upload manifest web " + i.digest(), "pin web " + i.digest()}
 		if !slices.Equal(calls, want) {
@@ -904,6 +908,13 @@ func TestContractImportTransfers(t *testing.T) {
 				}
 				_ = w.Pass(t.Context())
 				calls := w.made()
+				// So does the worker, once it has read the catalog and before anything else.
+				at := c.Catalog.Source.URL
+				look := []string{"GET " + strings.TrimSuffix(at, "catalog.json") + "api/v1/apps/wiki", "GET " + at}
+				if len(calls) < 3 || !slices.Equal(calls[1:3], look) {
+					t.Fatalf("it did %v, and not %v after the catalog", calls, look)
+				}
+				calls = slices.Delete(calls, 1, 3)
 				if c.Error == nil {
 					w.expectState(op, "RUNNING", "", "")
 					if !slices.Equal(calls, c.Calls) {

@@ -266,6 +266,7 @@ describe('the security check of an app', () => {
     ['Passed with notes', 'success', scan({ status: 'advisories' })],
     ['Problem found', 'error', scan({ status: 'failed', installs_paused: true })],
     ['Allowed with a known problem', 'warning', scan({ status: 'failed', waived: true, waiver_disclosure: 'It is never reached.' })],
+    ['Check is out of date', 'default', scan({ status: 'stale' })],
     ['Check is out of date', 'default', scan({ status: 'outdated' })],
     ['Check did not finish', 'default', scan({ status: 'inconclusive' })],
     ['Not checked yet', 'default', undefined],

@@ -21,11 +21,15 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Starport/internal/domain"
+	"github.com/Work-Fort/Starport/internal/infra/armory"
 	"github.com/Work-Fort/Starport/internal/infra/dbtest"
 	"github.com/Work-Fort/Starport/internal/infra/sqlstore"
 )
 
-const feedURL = "https://apps.example/advisories.json"
+const (
+	feedURL   = "https://apps.example/advisories.json"
+	armoryURL = "https://apps.example/api/v1/apps/wiki"
+)
 
 // alertLog is what operators read.
 type alertLog struct {
@@ -317,6 +321,14 @@ func TestCLIAdvisories(t *testing.T) {
 				f.Errorf("%q isn't in\n%s", want, out)
 			}
 		}
+		// Small ones alone are only notes.
+		f.advise(advisory("CVE-1", "wiki", obj{"affected_entry_digests": []string{digest("1")}, "status": "ADVISORY_STATUS_WITHDRAWN", "advisory_version": 2}),
+			advisory("CVE-2", "wiki", obj{"affected_entry_digests": []string{digest("1")}, "severity": "SECURITY_SCAN_SEVERITY_LOW"}))
+		f.clock = f.clock.Add(time.Hour)
+		f.watcher.Tick(f.Context(), time.Minute)
+		if out, _ := sh.ok(show...); !strings.Contains(out, "Passed with notes") || !strings.Contains(out, "Small") || strings.Contains(out, "Problem found") {
+			f.Errorf("with a small one it printed %s", out)
+		}
 	})
 }
 
@@ -445,6 +457,95 @@ func TestPausedCatalogInstall(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestPausedAfterSubmit: the worker believes the Armory, and not a copy of the catalog that is green
+// still. Without an answer it copies nothing, and the request waits.
+func TestPausedAfterSubmit(t *testing.T) {
+	t.Parallel()
+	bothWays(t, func(w *importWorld, submit func(int, obj) obj) {
+		i := newImage("linux/amd64", "layer")
+		w.deliver("linux/amd64", i)
+		answer := func(paused bool) {
+			raw, err := json.Marshal(obj{"app": obj{"app": obj{"id": "wiki", "entry_digest": digest("e"), "security_scan": obj{"status": "passed", "installs_paused": paused}}}})
+			must(t, err)
+			w.edit(func() { w.public[armoryURL] = string(raw) })
+		}
+		answer(false)
+		before := w.nexus.running(t)
+		op := submit(202, obj{"release": releaseOf(i), "artifact_imports": []obj{intent("web", i)}})
+		w.made()
+
+		untouched := func(when string) {
+			t.Helper()
+			calls := w.made()
+			if !slices.Contains(calls, "GET "+armoryURL) {
+				t.Errorf("%s: it didn't ask the Armory: %v", when, calls)
+			}
+			if slices.ContainsFunc(calls, func(c string) bool { return strings.HasPrefix(c, "GET "+objectsURL) || strings.HasPrefix(c, "upload") }) {
+				t.Errorf("%s: it did %v", when, calls)
+			}
+		}
+		w.edit(func() { w.broken = armoryURL })
+		_ = w.settle()
+		untouched("without an answer")
+		if got := w.api(200, "ann", "GET", "prj_a/installations/"+op["installation_id"].(string)+"/operations/"+op["operation_id"].(string), nil); got["state"] == "OPERATION_STATE_FAILED" || got["state"] == "OPERATION_STATE_SUCCEEDED" {
+			t.Errorf("without an answer the operation is %v", got)
+		}
+		w.edit(func() { w.broken = "" })
+		answer(true)
+		_ = w.settle()
+		untouched("paused")
+		w.expectState(op, "FAILED", notPermitted, "artifact_imports[0].entry_digest")
+		if after := w.nexus.running(t); len(after) != len(before) {
+			t.Errorf("%v runs, before it was %v", after, before)
+		}
+	})
+}
+
+// TestPausedAsksTheArmory: only an Armory that doesn't have the address is a file.
+func TestPausedAsksTheArmory(t *testing.T) {
+	const green, paused = `{"schema_version":1,"apps":[{"id":"wiki"}]}`, `{"schema_version":1,"apps":[{"id":"wiki","security_scan":{"installs_paused":true}}]}`
+	app := func(id string, paused bool) string {
+		return fmt.Sprintf(`{"app":{"app":{"id":%q,"security_scan":{"installs_paused":%v}}}}`, id, paused)
+	}
+	for name, c := range map[string]struct {
+		status        int
+		body, catalog string
+		paused        bool
+		err           error
+	}{
+		"it is paused":            {200, app("wiki", true), green, true, nil},
+		"the catalog is old":      {200, app("wiki", false), paused, false, nil},
+		"a file, paused":          {404, "", paused, true, nil},
+		"a file, not paused":      {404, "", green, false, nil},
+		"it is down":              {503, "", green, false, domain.ErrUnavailable},
+		"it is down, old catalog": {503, "", paused, false, domain.ErrUnavailable},
+		"something else answers":  {200, "<html>", green, false, domain.ErrUnavailable},
+		"it is about another app": {200, app("blog", false), green, false, domain.ErrUnavailable},
+		"it leads somewhere else": {302, "", green, false, domain.ErrUnavailable},
+		"neither has the app":     {404, "", `{"schema_version":1}`, false, domain.ErrNotFound},
+		"there is nothing at all": {404, "", "", false, domain.ErrUnavailable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.URL.Path == "/api/v1/apps/wiki":
+					rw.WriteHeader(c.status)
+					_, _ = io.WriteString(rw, c.body)
+				case r.URL.Path == "/catalog.json" && c.catalog != "":
+					_, _ = io.WriteString(rw, c.catalog)
+				default:
+					rw.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer s.Close()
+			got, err := armory.New(nil, t.TempDir()).Paused(t.Context(), domain.CatalogSource{ID: "cat_1", URL: s.URL + "/catalog.json"}, "wiki")
+			if got != c.paused || !errors.Is(err, c.err) {
+				t.Errorf("got %v, %v, want %v, %v", got, err, c.paused, c.err)
+			}
+		})
+	}
 }
 
 // TestPausedRollout: a version that isn't installed yet isn't brought in by a rollout either.

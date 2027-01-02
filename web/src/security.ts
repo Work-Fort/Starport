@@ -6,14 +6,17 @@ import { APIError } from './client';
 import type { Named } from './format';
 
 export const PROBLEM: Named = { label: 'Problem found', color: 'error' };
+const NOTES: Named = { label: 'Passed with notes', color: 'success' };
+const OLD: Named = { label: 'Check is out of date', color: 'default' };
 export const WAIVED: Named = { label: 'Allowed with a known problem', color: 'warning' };
 export const UNCHECKED: Named = { label: 'Not checked yet', color: 'default' };
 /** A newer Armory may say something else, which is no result. */
 const RESULTS: Record<string, Named> = {
   passed: { label: 'Passed', color: 'success' },
-  advisories: { label: 'Passed with notes', color: 'success' },
+  advisories: NOTES,
   failed: PROBLEM,
-  outdated: { label: 'Check is out of date', color: 'default' },
+  stale: OLD,
+  outdated: OLD,
   inconclusive: { label: 'Check did not finish', color: 'default' },
 };
 
@@ -36,14 +39,19 @@ export function result(scan: CatalogSecurityScan | undefined): Named {
  * whether there are any. That there are none is no promise, so then there is nothing to say.
  */
 export function installed(feed: AdvisoryFeed): Named | undefined {
-  if (feed.advisories.length > 0) return PROBLEM;
+  if (serious(feed)) return PROBLEM;
+  if (feed.advisories.length > 0) return NOTES;
   return feed.generatedAt ? undefined : UNCHECKED;
 }
 
 /** One that isn't known is never small. */
+const small = (s: SecurityScanSeverity) => s === SecurityScanSeverity.MEDIUM || s === SecurityScanSeverity.LOW || s === SecurityScanSeverity.INFO;
+
+/** Whether a serious advisory is about an installation. Small ones are only notes. */
+export const serious = (feed: AdvisoryFeed | undefined): boolean => feed?.advisories.some((a) => !small(a.severity)) ?? false;
+
 export function severity(s: SecurityScanSeverity): Named {
-  const small = s === SecurityScanSeverity.MEDIUM || s === SecurityScanSeverity.LOW || s === SecurityScanSeverity.INFO;
-  return small ? { label: 'Small', color: 'warning' } : { label: 'Serious', color: 'error' };
+  return small(s) ? { label: 'Small', color: 'warning' } : { label: 'Serious', color: 'error' };
 }
 
 /** Whether Starport refused a request because the catalog pauses new installs. */
@@ -77,4 +85,5 @@ export const ofScan = (scan: CatalogSecurityScan | undefined): Finding[] => {
   return [{ name: scan.advisoryId ?? '', severity: SecurityScanSeverity.CRITICAL, summary: scan.advisorySummary }];
 };
 
-export const ofFeed = (feed: AdvisoryFeed): Finding[] => feed.advisories.map((a) => ({ name: a.advisoryId, severity: a.severity, summary: a.summary }));
+export const ofFeed = (feed: AdvisoryFeed): Finding[] =>
+  feed.advisories.map((a) => ({ name: a.advisoryId, severity: a.severity, summary: a.summary, todo: a.fixedVersion && `Update to ${a.fixedVersion}.` }));

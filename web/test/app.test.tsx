@@ -844,9 +844,9 @@ describe('the errors', () => {
 });
 
 describe('security advisories', () => {
-  const advisory = (id: string, severity: string) => ({
+  const advisory = (id: string, severity: string, more: object = {}) => ({
     advisory_id: id, advisory_version: 1, status: 'ADVISORY_STATUS_ACTIVE', entry_kind: 'CATALOG_ENTRY_KIND_CONTAINER_APP', entry_id: 'wiki',
-    severity: `SECURITY_SCAN_SEVERITY_${severity}`, summary: `${id} needs an update.`, published_at: '2026-12-20T09:00:00Z', updated_at: '2026-12-20T09:00:00Z',
+    severity: `SECURITY_SCAN_SEVERITY_${severity}`, summary: `${id} needs an update.`, published_at: '2026-12-20T09:00:00Z', updated_at: '2026-12-20T09:00:00Z', ...more,
   });
   const advise = (...advisories: object[]) => {
     instead = ({ path }) => (path === `${WIKI}/advisories` ? { schema_version: 1, generated_at: '2026-12-21T11:45:00Z', advisories } : undefined);
@@ -866,7 +866,7 @@ describe('security advisories', () => {
   });
 
   it('are on the page of an installation, with what was found', async () => {
-    advise(advisory('CVE-1', 'CRITICAL'), advisory('CVE-2', 'MEDIUM'));
+    advise(advisory('CVE-1', 'CRITICAL', { fixed_version: '1.2.1' }), advisory('CVE-2', 'MEDIUM'));
     await open(WIKI);
     const notice = [...el.querySelectorAll('void-alert')].find((a) => a.querySelector('void-alert-title')!.textContent === TITLE)!;
     expect(notice.getAttribute('color')).toBe('error');
@@ -877,8 +877,31 @@ describe('security advisories', () => {
     const found = part('What the security check found');
     expect([...found.querySelectorAll('void-state')].map((s) => [s.textContent!.trim(), s.getAttribute('color')])).toEqual([['Serious', 'error'], ['Small', 'warning']]);
     expect(found.textContent).toContain('CVE-2 needs an update.');
+    expect(found.textContent!.split('Update to 1.2.1.')).toHaveLength(2);
+    expect(found.textContent!.split('Update to')).toHaveLength(2); // only where there is a fix
     expect(buttons('Stop')).toHaveLength(1); // nothing else changed
     expect(changes()).toEqual([]);
+  });
+
+  it('are only notes if all are small', async () => {
+    advise(advisory('CVE-1', 'MEDIUM', { fixed_version: '1.2.1' }), advisory('CVE-2', 'LOW'), advisory('CVE-3', 'INFO'));
+    await open(WIKI);
+    expect(head()).toMatchObject({ 'Security check': 'Passed with notes', Checked: expect.stringContaining('2026') });
+    expect(text()).not.toContain(TITLE);
+    const found = part('What the security check found');
+    expect([...found.querySelectorAll('void-state')].map((s) => s.textContent!.trim())).toEqual(['Small', 'Small', 'Small']);
+    expect(found.textContent).toContain('Update to 1.2.1.');
+    unmount(el);
+    await open();
+    expect(text()).not.toContain('Problem found');
+    expect(text()).not.toContain(LOOK);
+  });
+
+  it.each(['HIGH', 'UNSPECIFIED', 'FROM_THE_FUTURE'])('are serious if one is %s', async (severity) => {
+    advise(advisory('CVE-1', 'LOW'), advisory('CVE-2', severity));
+    await open(WIKI);
+    expect(head()['Security check']).toBe('Problem found');
+    expect(text()).toContain(TITLE);
   });
 
   it('never call an installation safe', async () => {
