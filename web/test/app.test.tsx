@@ -865,6 +865,23 @@ describe('security advisories', () => {
     expect(cards().filter((c) => c.textContent!.includes(LOOK))).toHaveLength(1);
   });
 
+  it('count toward what needs attention only if one is serious', async () => {
+    advise(advisory('CVE-1', 'CRITICAL'), advisory('CVE-2', 'LOW'));
+    await open();
+    expect(strip()).toMatchObject({ Running: '0', 'Needs attention': '1' });
+    await type('blog', el);
+    expect(strip()).toMatchObject({ Running: '0', 'Needs attention': '0' });
+    unmount(el);
+    // Something else that is wrong doesn't count it twice.
+    instead = (call) => (call.path === `${WIKI}/advisories` ? { schema_version: 1, generated_at: '2026-12-21T11:45:00Z', advisories: [advisory('CVE-1', 'HIGH')] } : troubled(call));
+    await open();
+    expect(strip()).toMatchObject({ Running: '0', 'Needs attention': '1' });
+    unmount(el);
+    advise(advisory('CVE-1', 'MEDIUM'), advisory('CVE-2', 'LOW'), advisory('CVE-3', 'INFO'));
+    await open();
+    expect(strip()).toMatchObject({ Running: '1', 'Needs attention': '0' });
+  });
+
   it('are on the page of an installation, with what was found', async () => {
     advise(advisory('CVE-1', 'CRITICAL', { fixed_version: '1.2.1' }), advisory('CVE-2', 'MEDIUM'));
     await open(WIKI);

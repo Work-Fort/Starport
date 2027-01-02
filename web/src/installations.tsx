@@ -99,7 +99,7 @@ export function Installations(props: { client: Client }) {
   const writable = () => projects().filter(mayCreate).map((p) => p.project_id);
   const found = createMemo(() => (answer().data?.items ?? []).filter((i) => matches(i, search())));
   const statuses = createStatuses(props.client, () => answer().data?.items ?? []);
-  const counts = createMemo(() => (statuses.complete() ? count(found(), statuses.of) : undefined));
+  const counts = createMemo(() => (statuses.complete() ? count(found(), statuses.of, statuses.advisories) : undefined));
   const pages = () => Math.max(1, Math.ceil(found().length / PAGE_SIZE));
   const at = () => Math.min(page(), pages());
   const shown = createMemo(() => found().slice((at() - 1) * PAGE_SIZE, at() * PAGE_SIZE));
