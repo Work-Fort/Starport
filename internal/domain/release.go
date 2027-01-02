@@ -3,7 +3,6 @@
 package domain
 
 import (
-	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -357,9 +356,7 @@ func (r Release) checkIngress() error {
 		case in.ForwardAuthorization && !in.AppNativeAuth:
 			return invalid(field+".forward_authorization", "is only for apps with app_native_auth")
 		}
-		if _, err := in.Resolve(); errors.Is(err, ErrExposureUnsupported) {
-			return &FieldError{Field: field + ".visibility", Problem: "only a private ingress is supported", Kind: ErrExposureUnsupported}
-		} else if err != nil {
+		if _, err := in.Resolve(); err != nil {
 			return invalid(field, "%v", err)
 		}
 		slots[in.Slot] = true
