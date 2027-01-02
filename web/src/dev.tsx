@@ -4,7 +4,10 @@
 import '@voidable/ui';
 import { mount } from './index';
 
-if (import.meta.env.DEV) void import('@voidable/theme/dist/void.css');
+if (import.meta.env.DEV) {
+  void import('@voidable/theme/dist/void.css');
+  void import('@voidable/theme/fonts.css');
+}
 
 const theme = new URLSearchParams(window.location.search).get('theme');
 if (theme) document.documentElement.setAttribute('data-theme', theme);

@@ -33,7 +33,7 @@ import { Link } from './nav';
 import { mayCreate } from './permissions';
 import { createQuery } from './query';
 import type { AppRef } from './route';
-import { ActionDialog, Beside, Blocked, Button, Choice, Dots, JSONDetails, Lines, Loading, Notice, PAGE_SIZE, Pages, Short, Table, Text, Trouble, Warning } from './ui';
+import { ActionDialog, Beside, Blocked, Button, Choice, Dots, JSONDetails, Lines, Loading, Notice, PAGE_SIZE, Pages, Short, Table, Text, Trouble } from './ui';
 
 const REPOSITORY = "Container Images repository ID where Apps will store this app's image (for example, img_...).";
 const BLOCKED = "Can't install this app yet";
@@ -104,13 +104,12 @@ export function CatalogView(props: { client: Client; of: AppRef | undefined }) {
             </void-actions>
           </void-page-head>
           <void-section gap="stack">
-            <void-toolbar label="Filters">
+            <void-toolbar label="Filters" stretch>
               <void-input
                 type="search"
                 autocomplete="off"
                 placeholder="Search apps"
                 aria-label="Search apps"
-                style="max-width: none"
                 prop:value={search()}
                 ref={on<{ value: string }>('void-input', (d) => {
                   setPage(1);
@@ -178,7 +177,7 @@ export function CatalogView(props: { client: Client; of: AppRef | undefined }) {
   );
 }
 
-const Icon = (props: { entry: CatalogApp }) => <void-avatar size="lg" src={website(props.entry.iconUrl)} initials={initials(props.entry)} aria-hidden="true" />;
+const Icon = (props: { entry: CatalogApp }) => <void-avatar shape="square" size="lg" src={website(props.entry.iconUrl)} initials={initials(props.entry)} aria-hidden="true" />;
 
 /** How many tags a card has room for. */
 const FEW = 2;
@@ -187,39 +186,40 @@ function Tags(props: { of: readonly string[] }) {
   return <For each={props.of}>{(t) => <void-badge variant="outline">{t}</void-badge>}</For>;
 }
 
-/** One app. Its icon, name and tagline are a link to it. */
+/** One app. All of its card is a link to it, except for the button for its tags. */
 function AppCard(props: { app: App }) {
   const e = () => props.app.entry;
   return (
     <void-card>
+      <void-card-header>
+        <Icon entry={e()} />
+        <void-card-title role="heading" aria-level="2">
+          <Link to={{ view: 'catalog', of: { catalog: props.app.source.id, app: e().id } }}>{label(e())}</Link>
+        </void-card-title>
+        <void-card-description>{e().tagline || e().description}</void-card-description>
+      </void-card-header>
       <void-card-body>
-        <void-stack>
-          <Beside what={<Icon entry={e()} />}>
-            <span role="heading" aria-level="2" data-void-type="heading">
-              <Link to={{ view: 'catalog', of: { catalog: props.app.source.id, app: e().id } }}>{label(e())}</Link>
-            </span>
-            <span data-void-type="caption">{e().tagline || e().description}</span>
-          </Beside>
-          <span data-void-type="caption">{edition(e())}</span>
-          <void-cluster>
-            <Tags of={tags(e()).slice(0, FEW)} />
-            <Show when={tags(e()).length > FEW}>
-              <void-popover>
-                <void-popover-trigger>
-                  <void-button size="sm" aria-label={`All tags of ${label(e())}`}>
-                    <Dots />
-                  </void-button>
-                </void-popover-trigger>
-                <void-popover-content>
-                  <void-cluster>
-                    <Tags of={tags(e())} />
-                  </void-cluster>
-                </void-popover-content>
-              </void-popover>
-            </Show>
-          </void-cluster>
-        </void-stack>
+        <span data-void-type="caption">{edition(e())}</span>
       </void-card-body>
+      <void-card-footer>
+        <void-cluster>
+          <Tags of={tags(e()).slice(0, FEW)} />
+          <Show when={tags(e()).length > FEW}>
+            <void-popover>
+              <void-popover-trigger>
+                <void-button size="sm" aria-label={`All tags of ${label(e())}`}>
+                  <Dots />
+                </void-button>
+              </void-popover-trigger>
+              <void-popover-content>
+                <void-cluster>
+                  <Tags of={tags(e())} />
+                </void-cluster>
+              </void-popover-content>
+            </void-popover>
+          </Show>
+        </void-cluster>
+      </void-card-footer>
     </void-card>
   );
 }
@@ -227,7 +227,7 @@ function AppCard(props: { app: App }) {
 function AppHead(props: { name: string; entry?: CatalogApp; children?: JSX.Element }) {
   const title = () => <h1 data-void-type="title">{props.name}</h1>;
   return (
-    <void-page-head>
+    <void-page-head stack>
       <void-breadcrumbs>
         <void-breadcrumbs-list>
           <void-breadcrumbs-item>
@@ -240,6 +240,7 @@ function AppHead(props: { name: string; entry?: CatalogApp; children?: JSX.Eleme
         </void-breadcrumbs-list>
       </void-breadcrumbs>
       <Show when={props.entry} fallback={title()}>
+        {/* Not a void-identity: that cuts a long tagline off. */}
         <Beside what={<Icon entry={props.entry!} />}>
           {title()}
           <Show when={props.entry!.tagline}>
@@ -316,7 +317,7 @@ function AppPage(props: { client: Client; app: App; about: JSX.Element }) {
           {(a: Accepted) => <Following client={props.client} accepted={a} />}
         </Show>
         <Show when={against.length > 0}>
-          <Notice color="warning" title={BLOCKED} icon={<Warning />}>
+          <Notice color="warning" title={BLOCKED}>
             <Lines items={against} />
           </Notice>
         </Show>

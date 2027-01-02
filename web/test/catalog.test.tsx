@@ -180,6 +180,10 @@ describe('the app catalog', () => {
     expect(cam!.querySelector('void-popover')).toBeNull();
     const icons = [full!, cam!].map((c) => c.querySelector('void-avatar')!);
     expect(icons.map((i) => [i.getAttribute('src'), i.getAttribute('initials')])).toEqual([['https://example.com/wiki.png', 'W'], [null, 'WC']]);
+    expect(icons.map((i) => i.getAttribute('shape'))).toEqual(['square', 'square']);
+    // The link in the title covers the card, so the button for the tags has to be in the footer, above it.
+    expect(full!.querySelector('void-card-title a')).not.toBeNull();
+    expect(full!.querySelector('void-popover')!.closest('void-card-footer')).not.toBeNull();
   });
 
   it('reads the approved catalogs only, and gives them no credentials', async () => {
@@ -334,7 +338,9 @@ describe('Install', () => {
     publish(wiki({}, { volumes: [volume] }));
     await open(PAGE);
     expect(alert("Can't install this app yet")!.textContent).toContain(why);
-    expect(alert("Can't install this app yet")!.querySelector('void-alert-title svg')).not.toBeNull();
+    // The warning sign comes with the color: one of our own would be a second.
+    expect(alert("Can't install this app yet")!.getAttribute('color')).toBe('warning');
+    expect(alert("Can't install this app yet")!.querySelector('svg')).toBeNull();
     expect(button('Install')!.disabled).toBe(true);
     await press('Install');
     expect(dialog()).toBeNull();
